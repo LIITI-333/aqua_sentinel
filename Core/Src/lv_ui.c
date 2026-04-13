@@ -918,6 +918,20 @@ static void ui_refresh_timer_cb(lv_timer_t *timer) {
   char date_buf[32];
   char value_buf[32];
 
+  /* Check for cloud-initiated changes (atomic test-and-clear).
+   * Safe: runs in TaskLvglHandler context, not ISR. */
+  EventGroupHandle_t evt = ParamSync_GetEventGroup();
+  if (evt != NULL) {
+    EventBits_t bits = xEventGroupClearBits(evt,
+        EVT_CLOUD_PARAM_CHANGED | EVT_CLOUD_DEVICE_CHANGED);
+    if (bits & EVT_CLOUD_PARAM_CHANGED) {
+      ui_refresh_settings_values();
+      ui_show_toast("Cloud updated params");
+    }
+    /* EVT_CLOUD_DEVICE_CHANGED: device visuals auto-refresh
+     * below via g_xxx_state globals — no extra action needed */
+  }
+
   ui_get_runtime(&rt);
   ui_format_clock(time_buf, sizeof(time_buf), date_buf, sizeof(date_buf));
 
@@ -1146,49 +1160,24 @@ static void ui_device_toggle_event_cb(lv_event_t *e) {
 
   switch (index) {
   case UI_DEVICE_HEATER:
-    if (g_heater_state) {
-      Heater_Ctrl(0);
-      toast_msg = "Heater OFF";
-    } else {
-      Heater_Ctrl(1);
-      toast_msg = "Heater ON";
-    }
+    DeviceSync_Write(DEV_HEATER, g_heater_state ? 0 : 1, PARAM_SRC_LOCAL);
+    toast_msg = g_heater_state ? "Heater ON" : "Heater OFF";
     break;
   case UI_DEVICE_FAN:
-    if (g_fan_state) {
-      Fan_Ctrl(0);
-      toast_msg = "Fan OFF";
-    } else {
-      Fan_Ctrl(1);
-      toast_msg = "Fan ON";
-    }
+    DeviceSync_Write(DEV_FAN, g_fan_state ? 0 : 1, PARAM_SRC_LOCAL);
+    toast_msg = g_fan_state ? "Fan ON" : "Fan OFF";
     break;
   case UI_DEVICE_AERATION:
-    if (g_oxygenpump_state) {
-      OxygenPump_Ctrl(0);
-      toast_msg = "Aeration OFF";
-    } else {
-      OxygenPump_Ctrl(1);
-      toast_msg = "Aeration ON";
-    }
+    DeviceSync_Write(DEV_OXYGENPUMP, g_oxygenpump_state ? 0 : 1, PARAM_SRC_LOCAL);
+    toast_msg = g_oxygenpump_state ? "Aeration ON" : "Aeration OFF";
     break;
   case UI_DEVICE_FILTER:
-    if (g_submersiblepump_state) {
-      SubmersiblePump_Ctrl(0);
-      toast_msg = "Water Pump OFF";
-    } else {
-      SubmersiblePump_Ctrl(1);
-      toast_msg = "Water Pump ON";
-    }
+    DeviceSync_Write(DEV_SUBMERSIBLEPUMP, g_submersiblepump_state ? 0 : 1, PARAM_SRC_LOCAL);
+    toast_msg = g_submersiblepump_state ? "Water Pump ON" : "Water Pump OFF";
     break;
   case UI_DEVICE_LED:
-    if (aquarium_light_is_on()) {
-      aquarium_light_off();
-      toast_msg = "LED OFF";
-    } else {
-      aquarium_light_on();
-      toast_msg = "LED ON";
-    }
+    DeviceSync_Write(DEV_LED, g_led_state ? 0 : 1, PARAM_SRC_LOCAL);
+    toast_msg = g_led_state ? "LED ON" : "LED OFF";
     break;
   default:
     break;
@@ -1204,12 +1193,12 @@ static void ui_auto_mode_toggle_event_cb(lv_event_t *e) {
     return;
   }
 
-  g_auto_ctrl_enabled = g_auto_ctrl_enabled ? 0 : 1;
-  ui_show_toast(g_auto_ctrl_enabled ? "Auto mode ON" : "Manual mode ON");
+  SyncParams_t p;
+  ParamSync_Read(&p);
+  p.device_operating_state = p.device_operating_state ? 0 : 1;
+  ParamSync_Write(&p, PARAM_SRC_LOCAL);
 
-  /* 同步上报 device_operating_state 到华为云
-   * 云端定义: 0=自动, 1=手动  (与 g_auto_ctrl_enabled 语义相反) */
-  MQTT_ReportIntVal("device_operating_state", g_auto_ctrl_enabled ? 0 : 1);
+  ui_show_toast(p.device_operating_state ? "Auto mode ON" : "Manual mode ON");
 }
 
 static void ui_update_auto_mode_visual(void) {
