@@ -19,7 +19,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Set the project name
-set(CMAKE_PROJECT_NAME h743_demo_clouddata_app)
+set(CMAKE_PROJECT_NAME aqua_sentinel)
 
 # Include toolchain file
 include("cmake/gcc-arm-none-eabi.cmake")
@@ -58,6 +58,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
         Core/Src/AT_MQTT_OS.c
         Core/Src/cJSON.c
         Core/Src/AT24C256.c
+        Core/Src/param_sync.c
         Core/Src/ds18b20.c
         Core/Src/tds.c
         Core/Src/turbidity.c
