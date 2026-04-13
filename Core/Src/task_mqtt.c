@@ -890,262 +890,179 @@ send_response:
 
 /**
  * @brief  MQTT 主任务入口（正常模式）
+ *
+ * Main loop architecture:
+ *   1. Non-blocking drain of cloud command queue (queueCloudCmd)
+ *   2. Block on EventGroup with timeout = time until next periodic report
+ *   3. Handle event-triggered full report or periodic split reports
+ *   4. Heartbeat check every 30s
  */
 void Start_MQTT(void *argument)
 {
-  UNUSED(argument);
-  HAL_StatusTypeDef status = HAL_OK;
-  char subrecv_text[MQTT_QUEUE_SIZE] = "";
-  uint32_t last_upload_time = 0;
-  uint32_t last_threshold_upload_time = 0;
+    UNUSED(argument);
+    HAL_StatusTypeDef status = HAL_OK;
+    char subrecv_text[MQTT_QUEUE_SIZE] = "";
 
-  uint32_t last_heartbeat_time = 0;
+    uint32_t last_sensor_time    = 0;
+    uint32_t last_threshold_time = 0;
+    uint32_t last_heartbeat_time = 0;
 
-  cJSON_Hooks hooks;
-  hooks.malloc_fn = pvPortMalloc;
-  hooks.free_fn = vPortFree;
-  cJSON_InitHooks(&hooks);
+    EventGroupHandle_t evt = NULL;
 
-  osPrintf("[MQTT] Waiting for ESP01 to boot...\r\n");
-  osDelay(3000);
+    cJSON_Hooks hooks;
+    hooks.malloc_fn = pvPortMalloc;
+    hooks.free_fn   = vPortFree;
+    cJSON_InitHooks(&hooks);
 
-  uint8_t state = 0;
-  char *json_text = NULL, *command_name = NULL;
-  cJSON *root = NULL, *paras = NULL, *j_cmd = NULL;
+    osPrintf("[MQTT] Waiting for ESP01 to boot...\r\n");
+    osDelay(3000);
 
-  /* === 外层重连循环：初始化 WiFi + MQTT，心跳失败时回到此处重新初始化 === */
-  for (;;) {
-    g_MQTT_Status = -1;
-    g_WiFi_Connected = 0;
-
-    status = MQTT_Init();
-    if (status != HAL_OK) {
-      g_MQTT_Status = 1;
-      osPrintf("MQTT Init Failed, retrying in 8 seconds...\r\n");
-      osDelay(8000);
-      continue;
-    }
-
-    g_MQTT_Status = 0;
-    osPrintf("MQTT Init Success!\r\n");
-
-  osPrintf("MQTT Init Status:%d\r\n", status);
-
-  /* 启动后清空缓存的旧命令，避免重连后误执行 */
-  if (queueCloudCmd != NULL) {
-    char discard_buf[MQTT_QUEUE_SIZE];
-    while (xQueueReceive(queueCloudCmd, discard_buf, 0) == pdTRUE) {
-      osPrintf("[MQTT] Discarded cached cloud command on startup\r\n");
-    }
-  }
-
-  if (App_ReportThresholdPayload() == HAL_OK) {
-    last_threshold_upload_time = HAL_GetTick();
-    osPrintf("[MQTT] Threshold properties uploaded.\r\n");
-  } else {
-    osPrintf("[MQTT] Initial threshold upload failed, will retry later.\r\n");
-  }
-
-
-  /* ---- 内层主循环：周期上报 + 心跳检测 + 云端命令解析 ---- */
-  last_heartbeat_time = HAL_GetTick();
-  for (;;) {
-    /* -- 心跳检测 (30s 周期)：AT 同步 + WiFi 状态检查 -- */
-    if (HAL_GetTick() - last_heartbeat_time > 30000) {
-      last_heartbeat_time = HAL_GetTick();
-      if (MQTT_SendRetCmd("AT\r\n", "OK\r\n", 2000) != HAL_OK) {
-        osPrintf("[MQTT] Heartbeat FAILED! ESP01 not responding\r\n");
-        g_MQTT_Status = -1;
+    /* === 外层重连循环 === */
+    for (;;) {
+        g_MQTT_Status  = -1;
         g_WiFi_Connected = 0;
-        status = HAL_ERROR;
 
-        MQTT_RecoverUART();
-        osDelay(3000);
-        break;
-      }
-
-      if (MQTT_GetWiFiState(2000) != HAL_OK) {
-        osPrintf("[MQTT] WiFi lost! Full MQTT reinit required.\r\n");
-        g_WiFi_Connected = 0;
-        g_MQTT_Status = -1;
-        MQTT_RecoverUART();
-        osDelay(3000);
-        break;  /* 跳回外层重连循环，重建 WiFi + MQTT 会话 */
-      }
-    }
-
-    /* -- 周期上报传感器数据 -- */
-    if (status == HAL_OK &&
-        (HAL_GetTick() - last_upload_time >= MQTT_SENSOR_UPLOAD_INTERVAL_MS)) {
-      int wl = WaterLevel_Read() ? 1 : 0;
-
-      static const char *payload_fmt =
-          "{\"temp\":%.1f"
-          ",\"humi\":%.1f"
-          ",\"turbidity\":%.2f"
-          ",\"dity_voltage\":%.3f"
-          ",\"tds\":%.1f"
-          ",\"PH\":%.2f"
-          ",\"Atmospheric_pressure\":%.2f"
-          ",\"water_level\":%d"
-          ",\"led_state\":%d"
-          ",\"heater_state\":%d"
-          ",\"fan_state\":%d"
-          ",\"oxygenpump_state\":%d"
-          ",\"submersiblepump_state\":%d}";
-
-      char payload_buf[384] = "";
-      int payload_len = snprintf(payload_buf, sizeof(payload_buf), payload_fmt,
-                                 (double)cloud_Temperature,
-                                 (double)g_BMP280_Temperature,
-                                 (double)g_Turbidity_NTU,
-                                 (double)g_Turbidity_Voltage,
-                                 (double)g_TDS_Value,
-                                 (double)g_PH_Value,
-                                 (double)g_BMP280_Pressure,
-                                 wl,
-                                 (int)g_led_state,
-                                 (int)g_heater_state,
-                                 (int)g_fan_state,
-                                 (int)g_oxygenpump_state,
-                                 (int)g_submersiblepump_state);
-
-      if (payload_len < 0 || payload_len >= (int)sizeof(payload_buf)) {
-        osPrintf("[MQTT] Sensor payload formatting overflow (%d)\r\n", payload_len);
-      } else {
-        MQTT_ReportCustomJSONPayload(payload_buf);
-        last_upload_time = HAL_GetTick();
-      }
-    }
-
-    /* -- 周期上报阀值配置 -- */
-    if (status == HAL_OK &&
-        (HAL_GetTick() - last_threshold_upload_time >=
-         MQTT_THRESHOLD_UPLOAD_INTERVAL_MS)) {
-      if (App_ReportThresholdPayload() != HAL_OK) {
-        osPrintf("[MQTT] Threshold property upload failed.\r\n");
-      }
-      last_threshold_upload_time = HAL_GetTick();
-    }
-
-    /* -- 处理云端下发命令 (Queue 接收, 100ms 超时) -- */
-    if (xQueueReceive(queueCloudCmd, subrecv_text, 100) == pdTRUE) {
-      if (strstr(subrecv_text, MQTT_SUBRECV_KEYWORD))
-      {
-        MQTT_HandleRequestID(subrecv_text);
-
-        char *json_start = strstr(subrecv_text, ",{");
-        if (!json_start) {
-          osPrintf("[MQTT] Malformed frame: missing ',{'\r\n");
-          continue;
-        }
-        json_text = json_start + 1;
-
-        char *json_end = strstr(json_text, "\r\n");
-        if (!json_end) {
-          osPrintf("[MQTT] Malformed frame: missing '\\r\\n' terminator\r\n");
-          continue;
-        }
-        *json_end = 0;
-
-        root = cJSON_Parse(json_text);
-        if (!root) {
-          osPrintf("Failed to Parse JSON text:%s\r\n", json_text);
-          goto mqtt_msg_cleanup;
-        }
-        paras = cJSON_GetObjectItem(root, "paras");
-        if (!cJSON_IsObject(paras))
-          goto mqtt_msg_cleanup;
-
-        cJSON *j_param = cJSON_GetObjectItem(paras, "state");
-        if (!cJSON_IsNumber(j_param))
-          goto mqtt_msg_cleanup;
-        state = j_param->valueint;
-
-        j_cmd = cJSON_GetObjectItem(root, "command_name");
-        if (!cJSON_IsString(j_cmd))
-          goto mqtt_msg_cleanup;
-        command_name = j_cmd->valuestring;
-
-        osPrintf("command:%s state:%d\r\n", command_name, state);
-
-        /* -- 设备控制命令：自动模式下拒绝执行 -- */
-        if (!strcmp(command_name, "led_ctrl") ||
-            !strcmp(command_name, "fan_ctrl") ||
-            !strcmp(command_name, "res_ctrl") ||
-            !strcmp(command_name, "aeration_pump_ctrl") ||
-            !strcmp(command_name, "submersible_pump_ctrl")) {
-          if (g_auto_ctrl_enabled) {
-            osPrintf("[MQTT] Rejected cloud cmd '%s': auto mode active\r\n", command_name);
-            goto mqtt_msg_cleanup;
-          }
+        status = MQTT_Init();
+        if (status != HAL_OK) {
+            g_MQTT_Status = 1;
+            osPrintf("[MQTT] Init Failed, retrying in 8s...\r\n");
+            osDelay(8000);
+            continue;
         }
 
-        if (!strcmp(command_name, "led_ctrl")) {
-          if (state == 0) {
-            aquarium_light_off();
-            osPrintf("Aquarium Light OFF\r\n");
-          } else if (state == 1) {
-            aquarium_light_on();
-            osPrintf("Aquarium Light ON\r\n");
-          } else {
-            osPrintf("Invalid state value: %d (only 0 or 1 allowed)\r\n",
-                     state);
-          }
-        } else if (!strcmp(command_name, "submersible_pump_ctrl")) {
-          if (state == 0) {
-            SubmersiblePump_Ctrl(0);
-            osPrintf("Submersible Pump OFF\r\n");
-          } else if (state == 1) {
-            SubmersiblePump_Ctrl(1);
-            osPrintf("Submersible Pump ON\r\n");
-          } else {
-            osPrintf("Invalid state value: %d (only 0 or 1 allowed)\r\n",
-                     state);
-          }
-        } else if (!strcmp(command_name, "aeration_pump_ctrl")) {
-          if (state == 0) {
-            OxygenPump_Ctrl(0);
-            osPrintf("Aeration Pump OFF\r\n");
-          } else if (state == 1) {
-            OxygenPump_Ctrl(1);
-            osPrintf("Aeration Pump ON\r\n");
-          } else {
-            osPrintf("Invalid state value: %d (only 0 or 1 allowed)\r\n",
-                     state);
-          }
-        } else if (!strcmp(command_name, "res_ctrl")) {
-          if (state == 0) {
-            Heater_Ctrl(0);
-            osPrintf("Cement Resistor OFF\r\n");
-          } else if (state == 1) {
-            Heater_Ctrl(1);
-            osPrintf("Cement Resistor ON\r\n");
-          } else {
-            osPrintf("Invalid state value: %d (only 0 or 1 allowed)\r\n",
-                     state);
-          }
-        } else if (!strcmp(command_name, "fan_ctrl")) {
-          if (state == 0) {
-            Fan_Ctrl(0);
-            osPrintf("Cooling Fan OFF\r\n");
-          } else if (state == 1) {
-            Fan_Ctrl(1);
-            osPrintf("Cooling Fan ON\r\n");
-          } else {
-            osPrintf("Invalid state value: %d (only 0 or 1 allowed)\r\n",
-                     state);
-          }
+        g_MQTT_Status = 0;
+        osPrintf("[MQTT] Init Success!\r\n");
+
+        /* 清空缓存的旧命令 */
+        if (queueCloudCmd != NULL) {
+            char discard[MQTT_QUEUE_SIZE];
+            while (xQueueReceive(queueCloudCmd, discard, 0) == pdTRUE) {
+                osPrintf("[MQTT] Discarded cached cloud msg\r\n");
+            }
         }
 
-mqtt_msg_cleanup:
-        cJSON_Delete(root);
-        root = NULL;
-      }
-    }
-    osDelay(1);
-  } /* end: 内层主循环 */
-  } /* end: 外层重连循环 */
+        /* 连接成功后首次全量上报 */
+        if (App_ReportFullPayload() == HAL_OK) {
+            osPrintf("[MQTT] Initial full report OK\r\n");
+        }
+        uint32_t now = HAL_GetTick();
+        last_sensor_time    = now;
+        last_threshold_time = now;
+        last_heartbeat_time = now;
+
+        evt = ParamSync_GetEventGroup();
+
+        /* ---- 内层主循环 ---- */
+        for (;;) {
+            /* ── 1. Non-blocking drain of cloud queue ──────── */
+            while (xQueueReceive(queueCloudCmd, subrecv_text, 0) == pdTRUE) {
+                if (strstr(subrecv_text, MQTT_SUBRECV_KEYWORD)) {
+                    /* MQTTSUBRECV format: +MQTTSUBRECV:0,"<topic>",<len>,<json>
+                     * Extract topic (between first pair of quotes) and JSON body */
+                    char *quote1 = strchr(subrecv_text, '"');
+                    if (!quote1) continue;
+                    quote1++; /* skip opening quote */
+                    char *quote2 = strchr(quote1, '"');
+                    if (!quote2) continue;
+                    *quote2 = '\0'; /* null-terminate topic */
+                    char *topic_str = quote1;
+
+                    /* Find JSON body: search for ",{" after the closing quote */
+                    char *json_start = strstr(quote2 + 1, ",{");
+                    if (!json_start) {
+                        *quote2 = '"'; /* restore */
+                        continue;
+                    }
+                    char *json_body = json_start + 1; /* points to '{' */
+                    /* Remove trailing \r\n from JSON */
+                    char *json_end = strstr(json_body, "\r\n");
+                    if (json_end) *json_end = '\0';
+
+                    MQTT_HandlePropertiesSet(topic_str, json_body);
+                }
+            }
+
+            /* ── 2. Calculate time to next periodic event ──── */
+            now = HAL_GetTick();
+            uint32_t to_sensor    = 0, to_threshold = 0, to_heartbeat = 0;
+            uint32_t elapsed;
+
+            elapsed = now - last_sensor_time;
+            to_sensor = (elapsed >= MQTT_SENSOR_UPLOAD_INTERVAL_MS)
+                        ? 0 : (MQTT_SENSOR_UPLOAD_INTERVAL_MS - elapsed);
+
+            elapsed = now - last_threshold_time;
+            to_threshold = (elapsed >= MQTT_THRESHOLD_UPLOAD_INTERVAL_MS)
+                           ? 0 : (MQTT_THRESHOLD_UPLOAD_INTERVAL_MS - elapsed);
+
+            elapsed = now - last_heartbeat_time;
+            to_heartbeat = (elapsed >= MQTT_HEARTBEAT_INTERVAL_MS)
+                           ? 0 : (MQTT_HEARTBEAT_INTERVAL_MS - elapsed);
+
+            uint32_t wait_ms = to_sensor;
+            if (to_threshold < wait_ms) wait_ms = to_threshold;
+            if (to_heartbeat < wait_ms) wait_ms = to_heartbeat;
+            if (wait_ms < 10) wait_ms = 10;  /* avoid spin */
+
+            /* ── 3. Block on EventGroup ────────────────────── */
+            EventBits_t bits = 0;
+            if (evt != NULL) {
+                bits = xEventGroupWaitBits(
+                    evt,
+                    EVT_LOCAL_PARAM_CHANGED | EVT_LOCAL_DEVICE_CHANGED,
+                    pdTRUE,    /* clear on exit */
+                    pdFALSE,   /* any bit triggers */
+                    pdMS_TO_TICKS(wait_ms));
+            } else {
+                osDelay(wait_ms);
+            }
+
+            /* ── 4. Event-triggered full report ────────────── */
+            if (bits & (EVT_LOCAL_PARAM_CHANGED | EVT_LOCAL_DEVICE_CHANGED)) {
+                osPrintf("[MQTT] Local change detected, full report\r\n");
+                App_ReportFullPayload();
+                now = HAL_GetTick();
+                last_sensor_time    = now;
+                last_threshold_time = now;
+                continue; /* re-check queue immediately */
+            }
+
+            /* ── 5. Periodic sensor report (3s) ────────────── */
+            now = HAL_GetTick();
+            if (now - last_sensor_time >= MQTT_SENSOR_UPLOAD_INTERVAL_MS) {
+                App_ReportSensorPayload();
+                last_sensor_time = now;
+            }
+
+            /* ── 6. Periodic threshold report (30s) ────────── */
+            if (now - last_threshold_time >= MQTT_THRESHOLD_UPLOAD_INTERVAL_MS) {
+                App_ReportThresholdPayload();
+                last_threshold_time = now;
+            }
+
+            /* ── 7. Heartbeat (30s) ────────────────────────── */
+            if (now - last_heartbeat_time >= MQTT_HEARTBEAT_INTERVAL_MS) {
+                last_heartbeat_time = now;
+
+                if (MQTT_SendRetCmd("AT\r\n", "OK\r\n", 2000) != HAL_OK) {
+                    osPrintf("[MQTT] Heartbeat FAILED!\r\n");
+                    g_MQTT_Status  = -1;
+                    g_WiFi_Connected = 0;
+                    MQTT_RecoverUART();
+                    osDelay(3000);
+                    break; /* → outer reconnect loop */
+                }
+                if (MQTT_GetWiFiState(2000) != HAL_OK) {
+                    osPrintf("[MQTT] WiFi lost!\r\n");
+                    g_WiFi_Connected = 0;
+                    g_MQTT_Status  = -1;
+                    MQTT_RecoverUART();
+                    osDelay(3000);
+                    break;
+                }
+            }
+        } /* end inner loop */
+    } /* end outer reconnect loop */
 }
 
 #endif /* APP_WIFI_MQTT_DEBUG_ONLY */
