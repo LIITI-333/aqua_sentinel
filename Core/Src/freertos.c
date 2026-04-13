@@ -67,6 +67,7 @@
 #include "auto_fish_ctrl.h"
 #include "aquarium_light.h"
 #include "device_ctrl.h"
+#include "param_sync.h"
 
 /* LVGL 图形库 */
 #include "lvgl.h"
@@ -87,6 +88,13 @@
 /** @brief  仅 LCD 调试模式：置 1 则跳过 MQTT 任务创建 */
 #define APP_LCD_DEBUG_ONLY  0
 #define APP_LCD_FONT_USE_MMAP 0
+
+/**
+ * @brief  WiFi/MQTT 调试模式
+ *         置 1 则仅创建 MQTT 任务，禁用传感器/LVGL/自动控制任务，
+ *         最大限度减少干扰，专注调试 WiFi 连接稳定性。
+ */
+#define APP_WIFI_MQTT_DEBUG_ONLY  0
 
 /**
  * LVGL 任务延时策略
@@ -141,7 +149,11 @@ BMP280ObjectType g_bmp280;           /**< BMP280 驱动对象实体 */
 osThreadId_t MQTTHandle;
 const osThreadAttr_t MQTT_attributes = {
   .name = "MQTT",
+  #if APP_WIFI_MQTT_DEBUG_ONLY
+  .stack_size = 1024 * 6,   /* 调试模式需要更多栈空间(详细日志+局部缓冲区) */
+  #else
   .stack_size = 1024 * 4,
+  #endif
   .priority = (osPriority_t) osPriorityNormal,
 };
 /* Definitions for ReadSensorData */
@@ -240,7 +252,7 @@ void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
  */
 void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
-  FishCtrl_InitDefaultThresholds();
+  ParamSync_Init();
   /* USER CODE END Init */
 
   /* ---- 互斥锁 ---- */
@@ -262,6 +274,16 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE END RTOS_QUEUES */
 
   /* ---- 任务创建 ---- */
+  #if APP_WIFI_MQTT_DEBUG_ONLY
+  /*
+   * WiFi/MQTT 调试模式：仅创建 MQTT 任务
+   * 禁用传感器、LVGL、自动控制任务以减少干扰
+   */
+  printf("[BOOT] *** WiFi/MQTT DEBUG MODE ***\r\n");
+  printf("[BOOT] Sensor/LVGL/AutoCtrl tasks DISABLED\r\n");
+  MQTTHandle = osThreadNew(Start_MQTT, NULL, &MQTT_attributes);
+  #else
+  /* ---- 正常模式：创建全部任务 ---- */
   #if !APP_LCD_DEBUG_ONLY
   MQTTHandle = osThreadNew(Start_MQTT, NULL, &MQTT_attributes);
   #endif
@@ -272,6 +294,7 @@ void MX_FREERTOS_Init(void) {
   UiManagerHandle   = osThreadNew(TaskUiManager,    NULL, &UiManager_attributes);
   LvglHandlerHandle = osThreadNew(TaskLvglHandler,  NULL, &LvglHandler_attributes);
   AutoFishCtrlHandle = osThreadNew(TaskAutoFishCtrl, NULL, &AutoFishCtrl_attributes);
+  #endif /* APP_WIFI_MQTT_DEBUG_ONLY */
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */

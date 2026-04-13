@@ -35,7 +35,7 @@
 #define EEPROM_ADDR_PH      0x50    /**< PH 值 */
 
 /* ============ BMP280 I2C 回调 (HAL 封装) ============ */
-#define BMP280_I2C_HANDLE   hi2c2
+#define BMP280_I2C_HANDLE   hi2c1
 #define BMP280_I2C_ADDR     0xEC    /**< BMP280 7-bit 地址 0x76 左移一位 */
 
 static void BMP280_ReadData(BMP280ObjectType *bmp, uint8_t regAddress,
@@ -125,7 +125,7 @@ void TaskReadSensorData(void *argument)
              last_temp, last_turb, last_volt, last_tds, last_ph);
     osPrintf("=====================================\r\n");
 
-    FishCtrl_LoadFromEEPROM();
+    /* Threshold loading now handled by ParamSync_Init() at boot */
     osPrintf("[EEPROM] Thresholds restored from EEPROM.\r\n");
   } else {
     osPrintf("EEPROM (AT24C256) Not Detected!\r\n");
@@ -137,7 +137,7 @@ void TaskReadSensorData(void *argument)
   for (;;) {
     /* -- 1. DS18B20 水温 -- */
     if (tempsensor_status != 0) {
-      osPrintf("Sensor Error, Retrying...\r\n");
+      //osPrintf("Sensor Error, Retrying...\r\n");
       tempsensor_status = DS18B20_Init();
       osDelay(10);
     } else {
@@ -182,10 +182,10 @@ void TaskReadSensorData(void *argument)
     int vol_dec = (int)((voltage - vol_int) * 1000);
     int tds_int = (int)(tds);
 
-    osPrintf(
-        "Temp: %d.%d C | Turbidity: %d.%02d NTU (%d.%03d V) | TDS: %d ppm\r\n",
-        g_Temperature / 10, abs(g_Temperature % 10), ntu_int, abs(ntu_dec),
-        vol_int, abs(vol_dec), tds_int);
+    // osPrintf(
+    //     "Temp: %d.%d C | Turbidity: %d.%02d NTU (%d.%03d V) | TDS: %d ppm\r\n",
+    //     g_Temperature / 10, abs(g_Temperature % 10), ntu_int, abs(ntu_dec),
+    //     vol_int, abs(vol_dec), tds_int);
 
     /* -- 8. 定时存储到 EEPROM -- */
     if ((HAL_GetTick() - last_eeprom_write_tick) > SAVE_INTERVAL_MS) {
