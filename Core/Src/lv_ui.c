@@ -3,6 +3,7 @@
 #include "AT_MQTT_OS.h"
 #include "aquarium_light.h"
 #include "auto_fish_ctrl.h"
+#include "param_sync.h"
 #include "app_runtime.h"
 #include "device_ctrl.h"
 #include "lvgl.h"
@@ -164,9 +165,9 @@ static bool ui_setting_edit_supported(void) {
 }
 
 static float ui_get_fallback_setting_value(uint32_t setting_id) {
-  FishCtrl_Thresholds_t th_snap;
-  FishCtrl_CopyThresholds(&th_snap);
-  const FishCtrl_Thresholds_t *th = &th_snap;
+  SyncParams_t th_snap;
+  ParamSync_Read(&th_snap);
+  const SyncParams_t *th = &th_snap;
   switch (setting_id) {
   case UI_SETTING_TEMP_LOWER_LIMIT:
     return th->temp_lower_limit;
@@ -250,9 +251,9 @@ static void ui_format_setting_input_value(uint32_t setting_id, char *buf,
 static bool ui_apply_setting_value(uint32_t setting_id, float value,
                                    char *err_buf, size_t err_buf_size) {
   const ui_setting_meta_t *meta = ui_get_setting_meta(setting_id);
-  FishCtrl_Thresholds_t th_copy;
-  FishCtrl_CopyThresholds(&th_copy);
-  FishCtrl_Thresholds_t *th = &th_copy;
+  SyncParams_t th_copy;
+  ParamSync_Read(&th_copy);
+  SyncParams_t *th = &th_copy;
 
   if (meta == NULL) {
     if (err_buf != NULL && err_buf_size > 0U) {
@@ -300,7 +301,7 @@ static bool ui_apply_setting_value(uint32_t setting_id, float value,
     return false;
   }
 
-  FishCtrl_UpdateThresholds(&th_copy);
+  ParamSync_Write(&th_copy, PARAM_SRC_LOCAL);
   return true;
 }
 
@@ -680,21 +681,7 @@ static void ui_restore_defaults_event_cb(lv_event_t *e) {
   }
 
   /* 构造默认阈值，通过 UpdateThresholds 走 mutex + EEPROM 持久化 */
-  FishCtrl_Thresholds_t defaults = {
-    .temp_upper_limit       = 23.0f,
-    .temp_lower_limit       = 20.0f,
-    .turbidity_on_thresh    = 50.0f,
-    .turbidity_off_thresh   = 20.0f,
-    .tds_high_thresh        = 500.0f,
-    .ph_low_thresh          = 6.5f,
-    .ph_high_thresh         = 8.5f,
-    .pressure_low_thresh_pa = 99000.0f,
-    .aeration_on_ms         = 300000U,
-    .aeration_off_ms        = 1800000U,
-    .led_hour_on            = 8U,
-    .led_hour_off           = 20U,
-  };
-  FishCtrl_UpdateThresholds(&defaults);
+  ParamSync_RestoreDefaults();
   ui_refresh_settings_values();
   ui_show_toast("Defaults restored");
 }
@@ -763,8 +750,8 @@ static void ui_get_runtime(ui_runtime_t *rt) {
   rt->env_temperature_c =
       (g_BMP280_Temperature != 0.0f) ? g_BMP280_Temperature : rt->temperature_c;
   rt->water_ok = (WaterLevel_Read() != 0U);
-  FishCtrl_Thresholds_t th_alarm;
-  FishCtrl_CopyThresholds(&th_alarm);
+  SyncParams_t th_alarm;
+  ParamSync_Read(&th_alarm);
   rt->tds_high = rt->tds_ppm > th_alarm.tds_high_thresh;
   rt->ph_high =
       (rt->ph_value > 0.0f) && (rt->ph_value > th_alarm.ph_high_thresh);
@@ -775,10 +762,10 @@ static void ui_get_runtime(ui_runtime_t *rt) {
       rt->tds_high || rt->ph_high || rt->ph_low || rt->water_level_low;
   rt->alert_count = (uint8_t)(rt->tds_high + rt->ph_high + rt->ph_low +
                               rt->water_level_low);
-  rt->heater_on = ui_is_tim8_channel_enabled(TIM_CHANNEL_3);
+  rt->heater_on = (g_heater_state != 0U);
   rt->fan_on = (g_fan_state != 0U);
-  rt->aeration_on = ui_is_tim8_channel_enabled(TIM_CHANNEL_1);
-  rt->filter_on = ui_is_tim8_channel_enabled(TIM_CHANNEL_2);
+  rt->aeration_on = (g_oxygenpump_state != 0U);
+  rt->filter_on = (g_submersiblepump_state != 0U);
   rt->led_on = aquarium_light_is_on();
 
   if (rt->tds_high) {
@@ -836,9 +823,9 @@ static void ui_update_device_visual(uint32_t index, bool active,
 static void ui_refresh_settings_values(void) {
   char value_buf[40];
   char note_buf[128];
-  FishCtrl_Thresholds_t th_snap;
-  FishCtrl_CopyThresholds(&th_snap);
-  const FishCtrl_Thresholds_t *th = &th_snap;
+  SyncParams_t th_snap;
+  ParamSync_Read(&th_snap);
+  const SyncParams_t *th = &th_snap;
 
   if (s_ui.setting_value[UI_SETTING_TEMP_LOWER_LIMIT] != NULL) {
     (void)snprintf(value_buf, sizeof(value_buf), "%.1f C",

@@ -27,14 +27,6 @@ extern volatile uint8_t g_alarm_tds_high;
 extern volatile uint8_t g_alarm_ph_high;
 extern volatile uint8_t g_alarm_ph_low;
 
-/* ── Backward-compat shims (removed in Tasks 9/11) ─────────── */
-#include "param_sync.h"
-typedef SyncParams_t FishCtrl_Thresholds_t;
-#define FishCtrl_CopyThresholds(dst)       ParamSync_Read(dst)
-#define FishCtrl_UpdateThresholds(src)     ParamSync_Write((src), PARAM_SRC_LOCAL)
-#define FishCtrl_InitDefaultThresholds()   /* no-op: ParamSync_Init handles it */
-#define FishCtrl_LoadFromEEPROM()          /* no-op: ParamSync_Init handles it */
-
 #ifdef __cplusplus
 }
 #endif
