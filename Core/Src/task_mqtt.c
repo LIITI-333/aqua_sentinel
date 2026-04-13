@@ -437,8 +437,8 @@ void Start_MQTT(void *argument)
         status = MQTT_SendRetCmd(MQTT_SUB_TOPIC_REPORT, "OK", 10000);
         MQTT_SafePrintf("[Phase 4] SUB Report: %s\r\n", (status == HAL_OK) ? "OK" : "FAIL");
 
-        status = MQTT_SendRetCmd(MQTT_SUB_TOPIC_COMMAND, "OK", 10000);
-        MQTT_SafePrintf("[Phase 4] SUB Command: %s\r\n", (status == HAL_OK) ? "OK" : "FAIL");
+        status = MQTT_SendRetCmd(MQTT_SUB_TOPIC_PROPERTIES_SET, "OK", 10000);
+        MQTT_SafePrintf("[Phase 4] SUB PropSet: %s\r\n", (status == HAL_OK) ? "OK" : "FAIL");
 
         /* 配置NTP */
         status = MQTT_SendRetCmd("AT+CIPSNTPCFG=1,8\r\n", "OK", 10000);
