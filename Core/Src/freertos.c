@@ -389,8 +389,8 @@ void TaskAutoFishCtrl(void *argument)
 
   osPrintf("[AutoCtrl] Thresholds ready.\r\n");
 
-  FishCtrl_Thresholds_t th_local;
-  const FishCtrl_Thresholds_t *th = &th_local;
+  SyncParams_t th_local;
+  const SyncParams_t *th = &th_local;
 
   /* 增氧泵定时状态机 */
   uint8_t  aeration_running  = 0;
@@ -407,7 +407,7 @@ void TaskAutoFishCtrl(void *argument)
 
   for (;;) {
     /* 每次循环刷新阈值快照，确保线程安全 */
-    FishCtrl_CopyThresholds(&th_local);
+    ParamSync_Read(&th_local);
 
     /* 检测自动控制从关→开的切换，重置增氧泵状态机 */
     if (g_auto_ctrl_enabled && !prev_auto_enabled) {
