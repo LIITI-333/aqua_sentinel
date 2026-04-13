@@ -711,6 +711,184 @@ static HAL_StatusTypeDef App_ReportFullPayload(void)
 }
 
 /**
+ * @brief  Helper: clamp float to [lo, hi]
+ */
+static float clampf(float v, float lo, float hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+/**
+ * @brief  解析 properties/set 下发的JSON，执行阈值/设备/模式同步
+ * @param  topic_str  MQTTSUBRECV 原始 topic 字符串（含 request_id）
+ * @param  json_str   JSON body（以 '{' 开头）
+ */
+static void MQTT_HandlePropertiesSet(const char *topic_str, const char *json_str)
+{
+    int result_code = 0; /* 0=success, 1=parse error */
+
+    /* ── 0. 提取 request_id ──────────────────────────────── */
+    char request_id[64] = "";
+    const char *rid_pos = strstr(topic_str, "request_id=");
+    if (rid_pos) {
+        rid_pos += 11; /* skip "request_id=" */
+        size_t i = 0;
+        while (rid_pos[i] && rid_pos[i] != '\"' && rid_pos[i] != ',' &&
+               rid_pos[i] != '\r' && i < sizeof(request_id) - 1) {
+            request_id[i] = rid_pos[i];
+            i++;
+        }
+        request_id[i] = '\0';
+    }
+    osPrintf("[MQTT] PropertiesSet request_id=%s\r\n", request_id);
+
+    /* ── 1. 解析 JSON ────────────────────────────────────── */
+    cJSON *root = cJSON_Parse(json_str);
+    if (!root) {
+        osPrintf("[MQTT] PropertiesSet JSON parse failed\r\n");
+        result_code = 1;
+        goto send_response;
+    }
+
+    /* 华为IoTDA properties/set 格式:
+     * {"services":[{"service_id":"data","properties":{...}}]}
+     * 也可能直接是 {"command_name":...} 的旧格式 — 我们只处理新格式 */
+    cJSON *services = cJSON_GetObjectItem(root, "services");
+    cJSON *props = NULL;
+    if (cJSON_IsArray(services) && cJSON_GetArraySize(services) > 0) {
+        cJSON *svc0 = cJSON_GetArrayItem(services, 0);
+        props = cJSON_GetObjectItem(svc0, "properties");
+    }
+    if (!cJSON_IsObject(props)) {
+        osPrintf("[MQTT] PropertiesSet: no valid 'properties' object\r\n");
+        cJSON_Delete(root);
+        result_code = 1;
+        goto send_response;
+    }
+
+    /* ── 2. 读取当前参数快照 ─────────────────────────────── */
+    SyncParams_t snap;
+    ParamSync_Read(&snap);
+    bool params_changed = false;
+
+    /* ── 3. 逐字段解析阈值参数 ───────────────────────────── */
+    cJSON *item;
+
+    item = cJSON_GetObjectItem(props, "temp_upper_limit");
+    if (cJSON_IsNumber(item)) {
+        snap.temp_upper_limit = clampf((float)item->valuedouble, 15.0f, 35.0f);
+        params_changed = true;
+    }
+    item = cJSON_GetObjectItem(props, "temp_lower_limit");
+    if (cJSON_IsNumber(item)) {
+        snap.temp_lower_limit = clampf((float)item->valuedouble, 10.0f, 30.0f);
+        params_changed = true;
+    }
+    item = cJSON_GetObjectItem(props, "turbidity_on_thresh");
+    if (cJSON_IsNumber(item)) {
+        snap.turbidity_on_thresh = clampf((float)item->valuedouble, 10.0f, 500.0f);
+        params_changed = true;
+    }
+    item = cJSON_GetObjectItem(props, "turbidity_off_thresh");
+    if (cJSON_IsNumber(item)) {
+        snap.turbidity_off_thresh = clampf((float)item->valuedouble, 5.0f, 400.0f);
+        params_changed = true;
+    }
+    item = cJSON_GetObjectItem(props, "tds_high_thresh");
+    if (cJSON_IsNumber(item)) {
+        snap.tds_high_thresh = clampf((float)item->valuedouble, 100.0f, 2000.0f);
+        params_changed = true;
+    }
+    item = cJSON_GetObjectItem(props, "ph_low_thresh");
+    if (cJSON_IsNumber(item)) {
+        snap.ph_low_thresh = clampf((float)item->valuedouble, 0.0f, 14.0f);
+        params_changed = true;
+    }
+    item = cJSON_GetObjectItem(props, "ph_high_thresh");
+    if (cJSON_IsNumber(item)) {
+        snap.ph_high_thresh = clampf((float)item->valuedouble, 0.0f, 14.0f);
+        params_changed = true;
+    }
+    item = cJSON_GetObjectItem(props, "pressure_low_thresh_pa");
+    if (cJSON_IsNumber(item)) {
+        snap.pressure_low_thresh_pa = clampf((float)item->valuedouble, 80000.0f, 110000.0f);
+        params_changed = true;
+    }
+
+    /* ── 4. 逻辑约束校验 ────────────────────────────────── */
+    if (snap.temp_lower_limit >= snap.temp_upper_limit) {
+        osPrintf("[MQTT] Constraint fail: temp_lower >= temp_upper, reverting pair\r\n");
+        SyncParams_t old;
+        ParamSync_Read(&old);
+        snap.temp_lower_limit = old.temp_lower_limit;
+        snap.temp_upper_limit = old.temp_upper_limit;
+    }
+    if (snap.turbidity_off_thresh >= snap.turbidity_on_thresh) {
+        osPrintf("[MQTT] Constraint fail: turb_off >= turb_on, reverting pair\r\n");
+        SyncParams_t old;
+        ParamSync_Read(&old);
+        snap.turbidity_off_thresh = old.turbidity_off_thresh;
+        snap.turbidity_on_thresh = old.turbidity_on_thresh;
+    }
+    if (snap.ph_low_thresh >= snap.ph_high_thresh) {
+        osPrintf("[MQTT] Constraint fail: ph_low >= ph_high, reverting pair\r\n");
+        SyncParams_t old;
+        ParamSync_Read(&old);
+        snap.ph_low_thresh = old.ph_low_thresh;
+        snap.ph_high_thresh = old.ph_high_thresh;
+    }
+
+    /* ── 5. device_operating_state（反转语义） ───────────── */
+    item = cJSON_GetObjectItem(props, "device_operating_state");
+    if (cJSON_IsNumber(item)) {
+        int cloud_val = item->valueint;
+        if (cloud_val == 0 || cloud_val == 1) {
+            /* cloud: 0=auto, 1=manual → internal: 1=auto, 0=manual */
+            snap.device_operating_state = (cloud_val == 0) ? 1 : 0;
+            params_changed = true;
+        }
+    }
+
+    /* ── 6. 写入参数（如果有变更） ───────────────────────── */
+    if (params_changed) {
+        ParamSync_Write(&snap, PARAM_SRC_CLOUD);
+        osPrintf("[MQTT] PropertiesSet: params updated\r\n");
+    }
+
+    /* ── 7. 设备状态字段 ─────────────────────────────────── */
+    struct { const char *key; DeviceId_e dev; } dev_map[] = {
+        {"led_state",              DEV_LED},
+        {"heater_state",           DEV_HEATER},
+        {"fan_state",              DEV_FAN},
+        {"oxygenpump_state",       DEV_OXYGENPUMP},
+        {"submersiblepump_state",  DEV_SUBMERSIBLEPUMP},
+    };
+    for (size_t i = 0; i < sizeof(dev_map)/sizeof(dev_map[0]); i++) {
+        item = cJSON_GetObjectItem(props, dev_map[i].key);
+        if (cJSON_IsNumber(item) && (item->valueint == 0 || item->valueint == 1)) {
+            DeviceSync_Write(dev_map[i].dev, (uint8_t)item->valueint, PARAM_SRC_CLOUD);
+        }
+    }
+
+    cJSON_Delete(root);
+
+send_response:
+    /* ── 8. 发送确认响应 ─────────────────────────────────── */
+    if (request_id[0] != '\0') {
+        char resp_topic[200];
+        char resp_body[80];
+        snprintf(resp_topic, sizeof(resp_topic),
+                 MQTT_TOPIC_PROP_SET_RESP_F, request_id);
+        snprintf(resp_body, sizeof(resp_body),
+                 "{\"result_code\":%d,\"result_desc\":\"%s\"}",
+                 result_code, result_code == 0 ? "success" : "parse error");
+        MQTT_PublishRaw(resp_topic, resp_body, (uint16_t)strlen(resp_body), 5000);
+    }
+}
+
+/**
  * @brief  MQTT 主任务入口（正常模式）
  */
 void Start_MQTT(void *argument)
