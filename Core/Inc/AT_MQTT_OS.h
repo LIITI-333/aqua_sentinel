@@ -16,10 +16,15 @@
 //上报数据
 #define MQTT_TOPIC_REPORT        "$oc/devices/"MQTT_USERNAME"/sys/properties/report"
 #define MQTT_SUB_TOPIC_REPORT    "AT+MQTTSUB=0,\""MQTT_TOPIC_REPORT"\",1\r\n"
-//下发数据
+//属性设置(下发) — properties/set
+#define MQTT_TOPIC_PROPERTIES_SET      "$oc/devices/"MQTT_USERNAME"/sys/properties/set/#"
+#define MQTT_SUB_TOPIC_PROPERTIES_SET  "AT+MQTTSUB=0,\""MQTT_TOPIC_PROPERTIES_SET"\",1\r\n"
+//属性设置响应
+#define MQTT_TOPIC_PROP_SET_RESP_F     "$oc/devices/"MQTT_USERNAME"/sys/properties/set/response/request_id=%s"
+
+/* ---- 旧 commands 通道 (deprecated, 仅 debug 模式引用, Task 12 移除) ---- */
 #define MQTT_TOPIC_COMMAND        "$oc/devices/"MQTT_USERNAME"/sys/commands/#"
 #define MQTT_SUB_TOPIC_COMMAND    "AT+MQTTSUB=0,\""MQTT_TOPIC_COMMAND"\",1\r\n"
-//下发数据反馈
 #define MQTT_SUB_REQUEST_F "AT+MQTTSUB=0,\"$oc/devices/"MQTT_USERNAME"/sys/commands/response/request_id=%s\",1\r\n"
 #define MQTT_PUB_REQUEST_F "AT+MQTTPUB=0,\"$oc/devices/"MQTT_USERNAME"/sys/commands/response/request_id=%s\",\"\",1,1\r\n"
 //上报数据模板
@@ -66,6 +71,8 @@ HAL_StatusTypeDef MQTT_ReportIntVal(char *property_name, int val);
 HAL_StatusTypeDef MQTT_ReportDoubleVal(char *property_name, double val);
 
 HAL_StatusTypeDef MQTT_ReportCustomJSONPayload(char *payload);
+
+HAL_StatusTypeDef MQTT_PublishRaw(const char *topic, const char *data, uint16_t data_len, uint32_t timeout);
 
 HAL_StatusTypeDef MQTT_HandleRequestID(char *sub_recv_text);
 

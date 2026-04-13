@@ -19,6 +19,11 @@
 #include "stm32h7xx_hal.h"
 #include <stdarg.h>
 
+/* WiFi/MQTT 调试开关 — 与 freertos.c / task_mqtt.c 保持一致 */
+#ifndef APP_WIFI_MQTT_DEBUG_ONLY
+#define APP_WIFI_MQTT_DEBUG_ONLY  0
+#endif
+
 /* 外部 mutex 用于线程安全打印 (在 freertos.c 中创建) */
 extern osMutexId_t mutex_printfHandle;
 
@@ -228,8 +233,8 @@ HAL_StatusTypeDef MQTT_Init(void)
     status = MQTT_SendRetCmd(MQTT_SUB_TOPIC_REPORT, MSG_SUCCESS, MQTT_DEFAULT_TIMEOUT);
     if (status != HAL_OK) { MQTT_SafePrintf("[MQTT] SUB REPORT Failed\r\n"); return status; }
 
-    status = MQTT_SendRetCmd(MQTT_SUB_TOPIC_COMMAND, MSG_SUCCESS, MQTT_DEFAULT_TIMEOUT);
-    if (status != HAL_OK) { MQTT_SafePrintf("[MQTT] SUB COMMAND Failed\r\n"); return status; }
+    status = MQTT_SendRetCmd(MQTT_SUB_TOPIC_PROPERTIES_SET, MSG_SUCCESS, MQTT_DEFAULT_TIMEOUT);
+    if (status != HAL_OK) { MQTT_SafePrintf("[MQTT] SUB PROP_SET Failed\r\n"); return status; }
 
     status = MQTT_SendRetCmd(CMD_SET_TIME_ZONE, MSG_SUCCESS, MQTT_DEFAULT_TIMEOUT);
     if (status != HAL_OK) { MQTT_SafePrintf("[MQTT] TIMEZONE Failed\r\n"); return status; }
@@ -238,27 +243,36 @@ HAL_StatusTypeDef MQTT_Init(void)
 }
 
 /**
- * @brief 获取Wifi状态（需要在调用初始化之后才可用）
+ * @brief 获取Wifi状态
  * @param timeout 超时时间，超出返回 HAL_TIMEOUT
  * @retval WiFi连接正常返回 HAL_OK
- * */
+ *
+ * AT+CWSTATE? 返回 +CWSTATE:<state>,<"ssid">
+ *   state=0: 未开始  1: 已连接未获取IP  2: 已连接已获取IP
+ *         3: 正在连接  4: 已断开
+ */
 HAL_StatusTypeDef MQTT_GetWiFiState(uint32_t timeout)
 {
     HAL_StatusTypeDef status;
     char* keyword_pos;
 
-    status = MQTT_SendRetCmd(CMD_GET_CWSTATE, "+CWSTATE", timeout);
+    status = MQTT_SendRetCmd(CMD_GET_CWSTATE, "+CWSTATE:", timeout);
     if (status != HAL_OK) return status;
 
-    keyword_pos = strstr(TempBuff, "+CWSTATE");
-    if (*(keyword_pos + 9) == '2')
+    keyword_pos = strstr(TempBuff, "+CWSTATE:");
+    if (keyword_pos)
     {
-        status = HAL_OK;
-        return status;
+        char state_ch = *(keyword_pos + 9);
+        #if APP_WIFI_MQTT_DEBUG_ONLY
+        MQTT_SafePrintf("[DBG-WIFI] CWSTATE=%c\r\n", state_ch);
+        #endif
+        if (state_ch == '2')
+        {
+            return HAL_OK;
+        }
     }
 
-    status = HAL_ERROR;
-    return status;
+    return HAL_ERROR;
 }
 
 /**
@@ -285,16 +299,29 @@ HAL_StatusTypeDef MQTT_ConnectWiFi(char* ssid, char* pswd, uint32_t timeout)
         return status;
     }
 
-    status = MQTT_GetWiFiState(500);
+    /*
+     * AT+CWJAP 返回 "WIFI GOT IP" 后，ESP 仍需要短暂时间完成内部处理。
+     * 如果立即发送下一条 AT 指令，会收到 "busy p..." 导致误判。
+     * 等待 2 秒让 ESP 完全就绪后再做状态确认。
+     */
+    MQTT_DELAY(2000);
+
+    /* 二次确认 WiFi 状态，最多重试 3 次 */
+    for (int i = 0; i < 3; i++) {
+        status = MQTT_GetWiFiState(2000);
+        if (status == HAL_OK) return HAL_OK;
+        MQTT_DELAY(1000);
+    }
     return status;
 }
 
 /**
  * @brief 发送不带返回值的MQTT命令
- * @param at_cmd AT命令，应当以“\r\n”结尾
+ * @param at_cmd AT命令，应当以”\r\n”结尾
  */
 void MQTT_SendNoRetCmd(char* at_cmd)
 {
+    /* 注意：日志只在 MQTT_SendRetCmd 中打印，此处不打印，避免重复 */
     HAL_UART_Transmit(&MQTT_UART, (uint8_t*)at_cmd, strlen(at_cmd), MQTT_DEFAULT_TIMEOUT);
 }
 
@@ -319,6 +346,22 @@ HAL_StatusTypeDef MQTT_SendRetCmd(char* at_cmd, char* ret_keyword, uint32_t time
     {
         return HAL_ERROR;
     }
+
+    #if APP_WIFI_MQTT_DEBUG_ONLY
+    /* 打印发送的AT指令（截断过长的密码类指令） */
+    {
+        size_t cmd_len = strlen(at_cmd);
+        if (cmd_len > 80) {
+            MQTT_SafePrintf("[AT-TX] >> %.77s... (%u bytes, timeout=%lu ms, expect='%s')\r\n",
+                at_cmd, (unsigned)cmd_len, (unsigned long)timeout, ret_keyword);
+        } else {
+            MQTT_SafePrintf("[AT-TX] >> %s", at_cmd);  /* at_cmd 自带 \r\n */
+            MQTT_SafePrintf("[AT-TX]    timeout=%lu ms, expect='%s'\r\n",
+                (unsigned long)timeout, ret_keyword);
+        }
+    }
+    #endif
+
     MQTT_SendNoRetCmd(at_cmd);
 
     /* 多条数据情况下持续接收直到找到目标关键字 */
@@ -326,20 +369,51 @@ HAL_StatusTypeDef MQTT_SendRetCmd(char* at_cmd, char* ret_keyword, uint32_t time
     {
         if (xQueueReceive(queueMqttMsg, TempBuff, timeout) != pdTRUE)
         {
+            #if APP_WIFI_MQTT_DEBUG_ONLY
+            MQTT_SafePrintf("[AT-RX] << TIMEOUT (waited %lu ms)\r\n",
+                (unsigned long)(xTaskGetTickCount() - beg_tick));
+            #endif
             status = HAL_TIMEOUT;
             return status;
         }
+
+        #if APP_WIFI_MQTT_DEBUG_ONLY
+        /* 打印收到的每一行AT响应 */
+        {
+            size_t resp_len = strlen(TempBuff);
+            if (resp_len > 100) {
+                MQTT_SafePrintf("[AT-RX] << %.97s... (%u bytes, +%lu ms)\r\n",
+                    TempBuff, (unsigned)resp_len,
+                    (unsigned long)(xTaskGetTickCount() - beg_tick));
+            } else {
+                MQTT_SafePrintf("[AT-RX] << %s (+%lu ms)\r\n",
+                    TempBuff, (unsigned long)(xTaskGetTickCount() - beg_tick));
+            }
+        }
+        #endif
+
         if (strstr(TempBuff, ret_keyword))
         {
+            #if APP_WIFI_MQTT_DEBUG_ONLY
+            MQTT_SafePrintf("[AT-RX] MATCH '%s' found!\r\n", ret_keyword);
+            #endif
             status = HAL_OK;
             return status;
         }
         if (strstr(TempBuff, MSG_FAILED))
         {
+            #if APP_WIFI_MQTT_DEBUG_ONLY
+            MQTT_SafePrintf("[AT-RX] ERROR response detected!\r\n");
+            #endif
             status = HAL_ERROR;
             return status;
         }
     }
+
+    #if APP_WIFI_MQTT_DEBUG_ONLY
+    MQTT_SafePrintf("[AT-RX] << LOOP TIMEOUT (total %lu ms, no '%s' found)\r\n",
+        (unsigned long)(xTaskGetTickCount() - beg_tick), ret_keyword);
+    #endif
     return status;
 }
 
@@ -379,21 +453,90 @@ HAL_StatusTypeDef MQTT_ReportDoubleVal(char* property_name, double val)
 }
 
 /**
- * @brief 上报自定义JSON Payload
- * @param payload 已格式化的properties JSON字符串，需使用转义格式，长度不应超过256字符
+ * @brief  通过 AT+MQTTPUBRAW 发布任意长度的原始数据
+ *
+ * AT+MQTTPUB 整条命令长度不得超过 256 字节，传感器 JSON 很容易超限。
+ * AT+MQTTPUBRAW 采用两阶段协议，数据量仅受可用内存限制：
+ *   1) 发送 AT+MQTTPUBRAW=0,"<topic>",<len>,<qos>,<retain>\r\n
+ *   2) 等待 ESP 返回 "OK\r\n" 后再等待 ">" 提示符
+ *   3) 逐字节/块发送原始数据 (无需 AT 转义)
+ *   4) 等待 "+MQTTPUB:OK"
+ *
+ * @param topic    MQTT 主题字符串
+ * @param data     要发布的原始数据 (纯 JSON，无 AT 转义)
+ * @param data_len 数据长度 (字节)
+ * @param timeout  超时时间 (ms)
+ * @retval HAL_OK=发布成功  HAL_ERROR/HAL_TIMEOUT=失败
+ */
+HAL_StatusTypeDef MQTT_PublishRaw(const char *topic, const char *data,
+                                  uint16_t data_len, uint32_t timeout)
+{
+    HAL_StatusTypeDef status;
+    TickType_t beg;
+
+    /* --- 阶段1：发送 AT+MQTTPUBRAW 命令头 --- */
+    memset(TempBuff, 0, TEMP_BUFF_SIZE);
+    int hdr_len = snprintf(TempBuff, TEMP_BUFF_SIZE,
+                           "AT+MQTTPUBRAW=0,\"%s\",%u,0,0\r\n",
+                           topic, (unsigned)data_len);
+    if (hdr_len < 0 || hdr_len >= (int)TEMP_BUFF_SIZE) return HAL_ERROR;
+
+    /* 发送命令头并等待 "OK" 确认 (ESP 会先回 OK\r\n) */
+    status = MQTT_SendRetCmd(TempBuff, MSG_SUCCESS, timeout);
+    if (status != HAL_OK) return status;
+
+    /*
+     * 等待 ">" 提示符
+     * ESP01S 发送 ">" 后不跟 \r\n，所以 ISR 不会将其入队。
+     * 通过短暂延时等待 ESP 准备就绪即可 —— ">" 实际在 OK 之后
+     * 很快就发出，200ms 的等待已经足够。
+     */
+    MQTT_DELAY(200);
+
+    /* --- 阶段2：发送原始数据 --- */
+    status = HAL_UART_Transmit(&MQTT_UART, (uint8_t *)data, data_len, timeout);
+    if (status != HAL_OK) return status;
+
+    /* --- 阶段3：等待发布确认 "+MQTTPUB:OK" --- */
+    beg = xTaskGetTickCount();
+    if (xQueueReset(queueMqttMsg) != pdPASS) return HAL_ERROR;
+
+    while (xTaskGetTickCount() - beg <= timeout)
+    {
+        if (xQueueReceive(queueMqttMsg, TempBuff, timeout) != pdTRUE)
+            return HAL_TIMEOUT;
+
+        if (strstr(TempBuff, "+MQTTPUB:OK"))
+            return HAL_OK;
+
+        if (strstr(TempBuff, "+MQTTPUB:FAIL") || strstr(TempBuff, MSG_FAILED))
+            return HAL_ERROR;
+    }
+    return HAL_TIMEOUT;
+}
+
+/**
+ * @brief 上报自定义JSON Payload (使用 MQTTPUBRAW，突破 256 字节限制)
+ * @param payload 已格式化的 properties JSON 字符串，使用 **纯 JSON 格式** (无 AT 转义)
  * @retval 成功返回HAL_OK
  * @note 使用示例:
- *   const char *json_payload = "{\\\"Temp\\\":%d\\,\\\"PH\\\":%d}";
+ *   const char *json_payload = "{\"Temp\":%d,\"PH\":%d}";
  *   char payload_buffer[100] = "";
  *   sprintf(payload_buffer, json_payload, 10, 10);
  *   MQTT_ReportCustomJSONPayload(payload_buffer);
  */
 HAL_StatusTypeDef MQTT_ReportCustomJSONPayload(char* payload)
 {
-    memset(TempBuff, 0, TEMP_BUFF_SIZE);
-    int ret = snprintf(TempBuff, TEMP_BUFF_SIZE, MQTT_CMD_F_PUS_CUSTOM, payload);
-    if (ret < 0 || ret >= (int)TEMP_BUFF_SIZE) return HAL_ERROR;
-    return MQTT_SendRetCmd(TempBuff, MSG_SUCCESS, MQTT_DEFAULT_TIMEOUT);
+    /* 构建完整的华为云 IoTDA properties 上报 JSON (纯 JSON，无 AT 转义)
+     * 使用栈缓冲区以避免与 MQTT_PublishRaw 内部的 TempBuff 冲突 */
+    char json_buf[TEMP_BUFF_SIZE];
+    int ret = snprintf(json_buf, sizeof(json_buf),
+                       "{\"services\":[{\"service_id\":\"%s\",\"properties\":%s}]}",
+                       MQTT_SERVICE_ID, payload);
+    if (ret < 0 || ret >= (int)sizeof(json_buf)) return HAL_ERROR;
+
+    return MQTT_PublishRaw(MQTT_TOPIC_REPORT, json_buf, (uint16_t)ret,
+                           MQTT_DEFAULT_TIMEOUT);
 }
 
 /**
@@ -537,7 +680,8 @@ void MQTT_HandleUARTInterrupt(void)
 
     if (RecvLen >= MQTT_QUEUE_SIZE)
     {
-        memset(RecvBuff, 0, MQTT_QUEUE_SIZE);
+        /* 缓冲区溢出：仅重置索引和首字节，避免ISR中执行耗时的memset */
+        RecvBuff[0] = '\0';
         RecvLen = 0;
         kw_match_pos = 0;
         kw_found = 0;
@@ -565,6 +709,7 @@ void MQTT_HandleUARTInterrupt(void)
         if (RecvCh == '\n')
         {
             BaseType_t pxHigherPriorityTaskWoken = pdFALSE;
+            RecvBuff[RecvLen] = '\0';  /* 确保字符串终止 */
             if (kw_found)
             {
                 if (xQueueSendFromISR(queueCloudCmd, RecvBuff, &pxHigherPriorityTaskWoken) != pdTRUE)
@@ -580,7 +725,7 @@ void MQTT_HandleUARTInterrupt(void)
                 }
             }
             RecvLen = 0;
-            memset(RecvBuff, 0, MQTT_QUEUE_SIZE);
+            RecvBuff[0] = '\0';  /* 仅清首字节，比 memset 快得多 */
             kw_match_pos = 0;
             kw_found = 0;
             portYIELD_FROM_ISR(pxHigherPriorityTaskWoken);
