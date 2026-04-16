@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 
+LV_FONT_DECLARE(lv_font_montserrat_12)
 LV_FONT_DECLARE(lv_font_montserrat_14)
 LV_FONT_DECLARE(lv_font_montserrat_16)
 LV_FONT_DECLARE(lv_font_montserrat_20)
@@ -1391,7 +1392,7 @@ static void ui_create_setting_card(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
                                    uint32_t right_setting_id, bool single_column,
                                    lv_obj_t **left_value_out,
                                    lv_obj_t **right_value_out) {
-  lv_obj_t *card = ui_create_box(parent, x, y, 230, 106, k_color_card, 125,
+  lv_obj_t *card = ui_create_box(parent, x, y, 230, 130, k_color_card, 125,
                                  lv_color_hex(0x354C5F), 20);
   (void)ui_create_label(card, 12, 12, 110, title, &lv_font_montserrat_16,
                         k_color_text_main, LV_TEXT_ALIGN_LEFT);
@@ -1431,48 +1432,42 @@ static void ui_build_settings_screen(void) {
                         &lv_font_montserrat_14, k_color_text_faint, LV_TEXT_ALIGN_LEFT);
   (void)ui_create_label(settings_board, 14, 32, 260, "Threshold Settings",
                         &lv_font_montserrat_16, k_color_text_main, LV_TEXT_ALIGN_LEFT);
-  (void)ui_create_pill(settings_board, 596, 12, 82, 26, k_color_aqua, 42,
-                       k_color_aqua, "Editable",
-                       k_color_text_main, NULL);
-  (void)ui_create_pill(settings_board, 686, 12, 64, 26, k_color_mint, 42, k_color_mint,
-                       "Default", k_color_good, NULL);
-
   lv_obj_t *default_btn =
-      ui_create_box(settings_board, 258, 58, 196, 36, k_color_warm, 38, k_color_warm, 16);
+      ui_create_box(settings_board, 520, 12, 110, 28, k_color_warm, 38, k_color_warm, 14);
   lv_obj_add_flag(default_btn, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(default_btn, ui_restore_defaults_event_cb, LV_EVENT_CLICKED, NULL);
-  (void)ui_create_label(default_btn, 0, 10, 196, "Restore defaults",
-                        &lv_font_montserrat_14, k_color_text_main, LV_TEXT_ALIGN_CENTER);
+  (void)ui_create_label(default_btn, 0, 6, 110, "Restore defaults",
+                        &lv_font_montserrat_12, k_color_text_main, LV_TEXT_ALIGN_CENTER);
 
   lv_obj_t *back_btn =
-      ui_create_box(settings_board, 466, 58, 284, 36, k_color_chip, 130,
-                    lv_color_hex(0x384F62), 16);
+      ui_create_box(settings_board, 640, 12, 110, 28, k_color_chip, 130,
+                    lv_color_hex(0x384F62), 14);
   lv_obj_add_flag(back_btn, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(back_btn, ui_nav_event_cb, LV_EVENT_CLICKED, "overview");
-  (void)ui_create_label(back_btn, 0, 10, 284, "Back to overview",
-                        &lv_font_montserrat_14, k_color_text_main, LV_TEXT_ALIGN_CENTER);
+  (void)ui_create_label(back_btn, 0, 6, 110, "Back to overview",
+                        &lv_font_montserrat_12, k_color_text_main, LV_TEXT_ALIGN_CENTER);
 
-  ui_create_setting_card(settings_board, 14, 108, "Temperature", "Range",
+  ui_create_setting_card(settings_board, 14, 56, "Temperature", "Range",
                          k_color_warm, "Lower", "--", "Upper", "--",
                          UI_SETTING_TEMP_LOWER_LIMIT, UI_SETTING_TEMP_UPPER_LIMIT, false,
                          &s_ui.setting_value[UI_SETTING_TEMP_LOWER_LIMIT],
                          &s_ui.setting_value[UI_SETTING_TEMP_UPPER_LIMIT]);
-  ui_create_setting_card(settings_board, 262, 108, "Turbidity", "Pump",
+  ui_create_setting_card(settings_board, 262, 56, "Turbidity", "Pump",
                          k_color_aqua, "Start", "--", "Stop", "--",
                          UI_SETTING_TURBIDITY_ON, UI_SETTING_TURBIDITY_OFF, false,
                          &s_ui.setting_value[UI_SETTING_TURBIDITY_ON],
                          &s_ui.setting_value[UI_SETTING_TURBIDITY_OFF]);
-  ui_create_setting_card(settings_board, 510, 108, "TDS", "Alarm",
+  ui_create_setting_card(settings_board, 510, 56, "TDS", "Alarm",
                          k_color_mint, "High", "--", "", "",
                          UI_SETTING_TDS_HIGH, UI_SETTING_NONE, true,
                          &s_ui.setting_value[UI_SETTING_TDS_HIGH], NULL);
-  ui_create_setting_card(settings_board, 14, 226, "PH", "Balance",
+  ui_create_setting_card(settings_board, 14, 186, "PH", "Balance",
                          k_color_purple, "Low", "--", "High", "--",
                          UI_SETTING_PH_LOW, UI_SETTING_PH_HIGH, false,
                          &s_ui.setting_value[UI_SETTING_PH_LOW],
                          &s_ui.setting_value[UI_SETTING_PH_HIGH]);
 
-  lv_obj_t *level_card = ui_create_box(settings_board, 262, 226, 230, 106, k_color_card,
+  lv_obj_t *level_card = ui_create_box(settings_board, 262, 186, 230, 130, k_color_card,
                                        125, lv_color_hex(0x354C5F), 20);
   (void)ui_create_label(level_card, 12, 12, 110, "Water Level", &lv_font_montserrat_16,
                         k_color_text_main, LV_TEXT_ALIGN_LEFT);
@@ -1484,13 +1479,13 @@ static void ui_build_settings_screen(void) {
                        lv_color_hex(0x384F62), "Missing = alarm",
                        k_color_text_soft, NULL);
 
-  ui_create_setting_card(settings_board, 510, 226, "Pressure", "Boost",
+  ui_create_setting_card(settings_board, 510, 186, "Pressure", "Boost",
                          k_color_steel, "Low", "--", "Effect", "--",
                          UI_SETTING_PRESSURE_LOW, UI_SETTING_NONE, false,
                          &s_ui.setting_value[UI_SETTING_PRESSURE_LOW],
                          &s_ui.setting_value[UI_SETTING_PRESSURE_EFFECT]);
 
-  s_ui.settings_note = ui_create_label(settings_board, 14, 344, 736, "--",
+  s_ui.settings_note = ui_create_label(settings_board, 14, 330, 736, "--",
                                        &lv_font_montserrat_14, k_color_text_soft,
                                        LV_TEXT_ALIGN_LEFT);
 }
