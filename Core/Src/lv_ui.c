@@ -1437,14 +1437,6 @@ static void ui_build_settings_screen(void) {
   (void)ui_create_pill(settings_board, 686, 12, 64, 26, k_color_mint, 42, k_color_mint,
                        "Default", k_color_good, NULL);
 
-  lv_obj_t *save_btn = ui_create_box(settings_board, 14, 58, 232, 36, k_color_aqua, 62,
-                                     k_color_aqua, 16);
-  lv_obj_add_flag(save_btn, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_add_event_cb(save_btn, ui_hint_event_cb, LV_EVENT_CLICKED,
-                      "Settings saved");
-  (void)ui_create_label(save_btn, 0, 10, 232, "Save config", &lv_font_montserrat_14,
-                        lv_color_hex(0x062131), LV_TEXT_ALIGN_CENTER);
-
   lv_obj_t *default_btn =
       ui_create_box(settings_board, 258, 58, 196, 36, k_color_warm, 38, k_color_warm, 16);
   lv_obj_add_flag(default_btn, LV_OBJ_FLAG_CLICKABLE);
