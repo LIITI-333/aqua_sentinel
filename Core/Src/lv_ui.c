@@ -1354,7 +1354,7 @@ static void ui_create_range_boxes(lv_obj_t *parent, const char *left_title,
                                   uint32_t right_setting_id, bool single_column,
                                   lv_obj_t **left_value_out,
                                   lv_obj_t **right_value_out) {
-  lv_obj_t *left = ui_create_box(parent, 10, 46, single_column ? 210 : 102, 44,
+  lv_obj_t *left = ui_create_box(parent, 10, 46, single_column ? 210 : 102, 68,
                                  k_color_chip, 105, lv_color_hex(0x384F62), 16);
   (void)ui_create_label(left, 10, 7, 80, left_title, &lv_font_montserrat_14,
                         k_color_text_faint, LV_TEXT_ALIGN_LEFT);
@@ -1368,7 +1368,7 @@ static void ui_create_range_boxes(lv_obj_t *parent, const char *left_title,
   ui_make_setting_box_editable(left, left_setting_id);
 
   if (!single_column) {
-    lv_obj_t *right = ui_create_box(parent, 118, 46, 102, 44, k_color_chip, 105,
+    lv_obj_t *right = ui_create_box(parent, 118, 46, 102, 68, k_color_chip, 105,
                                     lv_color_hex(0x384F62), 16);
     (void)ui_create_label(right, 10, 7, 80, right_title, &lv_font_montserrat_14,
                           k_color_text_faint, LV_TEXT_ALIGN_LEFT);
@@ -1473,8 +1473,9 @@ static void ui_build_settings_screen(void) {
                         k_color_text_main, LV_TEXT_ALIGN_LEFT);
   (void)ui_create_pill(level_card, 144, 10, 74, 22, k_color_coral, 40, k_color_coral,
                        "Contact", k_color_text_main, NULL);
-  (void)ui_create_pill(level_card, 12, 46, 206, 22, k_color_mint, 34, k_color_mint,
-                       "Detected = normal", k_color_good, NULL);
+  (void)ui_create_pill(level_card, 12, 46, 206, 22, k_color_chip, 115,
+                       lv_color_hex(0x384F62), "Detected = normal",
+                       k_color_text_soft, NULL);
   (void)ui_create_pill(level_card, 12, 74, 206, 22, k_color_chip, 115,
                        lv_color_hex(0x384F62), "Missing = alarm",
                        k_color_text_soft, NULL);
