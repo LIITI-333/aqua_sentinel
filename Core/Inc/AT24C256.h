@@ -8,8 +8,8 @@
 #include "main.h"
 #include "i2c.h"
 
-/* 当前工程仅初始化了 I2C2 / I2C4，EEPROM 驱动默认挂到 I2C2 */
-#define AT_I2C_H        hi2c2
+/* 当前工程仅初始化了 I2C2 / I2C4，EEPROM 驱动默认挂到 I2C1 */
+#define AT_I2C_H        hi2c1
 #define AT_REST_TIME    5
 #define AT_WRITEADDR    0xA0
 #define AT_READADDR     (AT_WRITEADDR | 0x01)

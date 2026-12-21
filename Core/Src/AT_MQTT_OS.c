@@ -10,7 +10,9 @@
  */
 
 #include "AT_MQTT_OS.h"
+#include "rtc.h"
 #include "usart.h"
+#include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +57,9 @@ void MQTT_SafePrintf(const char *fmt, ...)
 /* ---------- 内部常量 ---------- */
 #define TEMP_BUFF_SIZE                  MQTT_QUEUE_SIZE
 #define MQTT_REQUEST_ID_LEN             36
+#define MQTT_NTP_SYNC_RETRY_COUNT       6U
+#define MQTT_NTP_SYNC_RETRY_DELAY_MS    2000U
+#define MQTT_NTP_MIN_VALID_YEAR         2024U
 
 /* ---------- 全局状态变量 ---------- */
 uint8_t g_WiFi_Connected = 0;   /**< WiFi 连接状态: 0=未连接, 1=已连接 */
@@ -73,6 +78,13 @@ volatile uint32_t g_mqtt_drop_count  = 0;
 volatile uint32_t g_cloud_drop_count = 0;
 
 const char MONTH_LIST[12][4] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
+static int8_t MQTT_FindMonthIndex(const char *month_str);
+static int8_t MQTT_FindWeekdayIndex(const char *weekday_str);
+static uint8_t MQTT_TmWdayToRTCWeekday(int tm_wday);
+static uint8_t MQTT_IsTmCalendarValid(const struct tm *p_tm);
+static uint8_t MQTT_IsRTCAlreadyValid(void);
+static HAL_StatusTypeDef MQTT_SetRTCFromTm(const struct tm *p_tm);
 
 #if MQTT_QUEUE_SIZE < 200
 #error "MQTT_QUEUE_SIZE 应当大于200"
@@ -238,6 +250,18 @@ HAL_StatusTypeDef MQTT_Init(void)
 
     status = MQTT_SendRetCmd(CMD_SET_TIME_ZONE, MSG_SUCCESS, MQTT_DEFAULT_TIMEOUT);
     if (status != HAL_OK) { MQTT_SafePrintf("[MQTT] TIMEZONE Failed\r\n"); return status; }
+    MQTT_SafePrintf("[MQTT] TIMEZONE OK\r\n");
+
+    status = MQTT_SyncRTCWithNTP(MQTT_DEFAULT_TIMEOUT);
+    if (status != HAL_OK)
+    {
+        MQTT_SafePrintf("[MQTT-NTP] RTC sync failed after retries (status=%d)\r\n", status);
+        if (!MQTT_IsRTCAlreadyValid())
+        {
+            return status;
+        }
+        MQTT_SafePrintf("[MQTT-NTP] Keeping existing valid RTC time\r\n");
+    }
 
     return HAL_OK;
 }
@@ -583,6 +607,125 @@ HAL_StatusTypeDef MQTT_HandleRequestID(char* sub_recv_text)
     return status;
 }
 
+static int8_t MQTT_FindMonthIndex(const char *month_str)
+{
+    if (month_str == NULL) return -1;
+
+    for (uint8_t i = 0; i < 12U; i++)
+    {
+        if (strncmp(month_str, MONTH_LIST[i], 3U) == 0)
+        {
+            return (int8_t)i;
+        }
+    }
+
+    return -1;
+}
+
+static int8_t MQTT_FindWeekdayIndex(const char *weekday_str)
+{
+    static const char weekdays[7][4] = {
+        "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
+    };
+
+    if (weekday_str == NULL) return -1;
+
+    for (uint8_t i = 0; i < 7U; i++)
+    {
+        if (strncmp(weekday_str, weekdays[i], 3U) == 0)
+        {
+            return (int8_t)i;
+        }
+    }
+
+    return -1;
+}
+
+static uint8_t MQTT_TmWdayToRTCWeekday(int tm_wday)
+{
+    static const uint8_t rtc_weekdays[7] = {
+        RTC_WEEKDAY_SUNDAY,
+        RTC_WEEKDAY_MONDAY,
+        RTC_WEEKDAY_TUESDAY,
+        RTC_WEEKDAY_WEDNESDAY,
+        RTC_WEEKDAY_THURSDAY,
+        RTC_WEEKDAY_FRIDAY,
+        RTC_WEEKDAY_SATURDAY
+    };
+
+    if (tm_wday < 0 || tm_wday > 6)
+    {
+        return RTC_WEEKDAY_MONDAY;
+    }
+
+    return rtc_weekdays[tm_wday];
+}
+
+static uint8_t MQTT_IsTmCalendarValid(const struct tm *p_tm)
+{
+    int year;
+
+    if (p_tm == NULL) return 0U;
+
+    year = p_tm->tm_year + 1900;
+    if (year < (int)MQTT_NTP_MIN_VALID_YEAR || year > 2099) return 0U;
+    if (p_tm->tm_mon < 0 || p_tm->tm_mon > 11) return 0U;
+    if (p_tm->tm_mday < 1 || p_tm->tm_mday > 31) return 0U;
+    if (p_tm->tm_hour < 0 || p_tm->tm_hour > 23) return 0U;
+    if (p_tm->tm_min < 0 || p_tm->tm_min > 59) return 0U;
+    if (p_tm->tm_sec < 0 || p_tm->tm_sec > 59) return 0U;
+    if (p_tm->tm_wday < 0 || p_tm->tm_wday > 6) return 0U;
+
+    return 1U;
+}
+
+static uint8_t MQTT_IsRTCAlreadyValid(void)
+{
+    RTC_TimeTypeDef rtc_time = {0};
+    RTC_DateTypeDef rtc_date = {0};
+    uint16_t year;
+
+    if (HAL_RTC_GetTime(&hrtc, &rtc_time, RTC_FORMAT_BIN) != HAL_OK) return 0U;
+    if (HAL_RTC_GetDate(&hrtc, &rtc_date, RTC_FORMAT_BIN) != HAL_OK) return 0U;
+
+    year = (uint16_t)(2000U + rtc_date.Year);
+    if (year < MQTT_NTP_MIN_VALID_YEAR) return 0U;
+    if (rtc_time.Hours >= 24U || rtc_time.Minutes >= 60U || rtc_time.Seconds >= 60U) return 0U;
+    if (rtc_date.Month < 1U || rtc_date.Month > 12U) return 0U;
+    if (rtc_date.Date < 1U || rtc_date.Date > 31U) return 0U;
+    if (rtc_date.WeekDay < RTC_WEEKDAY_MONDAY || rtc_date.WeekDay > RTC_WEEKDAY_SUNDAY) return 0U;
+
+    return 1U;
+}
+
+static HAL_StatusTypeDef MQTT_SetRTCFromTm(const struct tm *p_tm)
+{
+    RTC_TimeTypeDef rtc_time = {0};
+    RTC_DateTypeDef rtc_date = {0};
+    int year;
+    HAL_StatusTypeDef status;
+
+    if (!MQTT_IsTmCalendarValid(p_tm)) return HAL_ERROR;
+
+    year = p_tm->tm_year + 1900;
+
+    rtc_time.Hours = (uint8_t)p_tm->tm_hour;
+    rtc_time.Minutes = (uint8_t)p_tm->tm_min;
+    rtc_time.Seconds = (uint8_t)p_tm->tm_sec;
+    rtc_time.DayLightSaving = RTC_DAYLIGHTSAVING_NONE;
+    rtc_time.StoreOperation = RTC_STOREOPERATION_RESET;
+
+    rtc_date.Year = (uint8_t)(year - 2000);
+    rtc_date.Month = (uint8_t)(p_tm->tm_mon + 1);
+    rtc_date.Date = (uint8_t)p_tm->tm_mday;
+    rtc_date.WeekDay = MQTT_TmWdayToRTCWeekday(p_tm->tm_wday);
+
+    status = HAL_RTC_SetTime(&hrtc, &rtc_time, RTC_FORMAT_BIN);
+    if (status != HAL_OK) return status;
+
+    return HAL_RTC_SetDate(&hrtc, &rtc_date, RTC_FORMAT_BIN);
+}
+
 /**
  * @brief 从MQTT服务器获取时间日期
  * @param time_str 获取到的时间日期字符串，大小应 >= 25 Byte，格式为 Sat Jan 10 15:58:27 2026
@@ -599,16 +742,32 @@ HAL_StatusTypeDef MQTT_GetNTPTimeStr(char* time_str, uint32_t timeout)
     const size_t time_str_len = 24;
     HAL_StatusTypeDef status;
 
+    if (time_str == NULL) return HAL_ERROR;
+
     status = MQTT_SendRetCmd(CMD_GET_TIME, "CIPSNTPTIME", timeout);
     if (status != HAL_OK)
         return status;
 
-    char* keywork_pos = strstr(TempBuff, "CIPSNTPTIME");
-    if (keywork_pos)
+    char* keyword_pos = strstr(TempBuff, "CIPSNTPTIME");
+    if (keyword_pos)
     {
-//        memcpy(time_str, keywork_pos + strlen("CIPSNTPTIME") + 1, (time_str_len) * sizeof (char));
-        strncpy(time_str, keywork_pos + strlen("CIPSNTPTIME") + 1, time_str_len);
+        char *time_begin = strchr(keyword_pos, ':');
+        if (time_begin == NULL)
+        {
+            return HAL_ERROR;
+        }
+        time_begin++;
+
+        if (strlen(time_begin) < time_str_len)
+        {
+            return HAL_ERROR;
+        }
+
+        memcpy(time_str, time_begin, time_str_len);
         time_str[time_str_len] = 0; //手动添加结束符
+
+        MQTT_SafePrintf("[MQTT-NTP] 成功获取时间字符串: %s\r\n", time_str);
+
         status = HAL_OK;
     }
     else
@@ -628,43 +787,85 @@ HAL_StatusTypeDef MQTT_GetNTPTimeTm(struct tm *p_tm, uint32_t timeout)
 {
     HAL_StatusTypeDef status;
     char time_str[25] = "";
+    char weekday_str[4] = "";
     char month_str[4] = "";
-    char *number_begin = NULL;
-    char *convert_end = NULL;
-    uint16_t temp_year = 0;
-    uint8_t i = 0;
+    int mday = 0;
+    int hour = 0;
+    int min = 0;
+    int sec = 0;
+    int year = 0;
+    int8_t month_index;
+    int8_t weekday_index;
+
+    if (p_tm == NULL) return HAL_ERROR;
+    memset(p_tm, 0, sizeof(*p_tm));
 
     status = MQTT_GetNTPTimeStr(time_str, timeout);
     if (status != HAL_OK) return status;
 
-    //time_str: Sat Jan 10 15:58:27 2026
-    strncpy(month_str, time_str + 4, 3);
-    month_str[3] = '\0';
-
-    for (i = 0; i < 12; i++)
+    if (sscanf(time_str, "%3s %3s %d %d:%d:%d %d",
+               weekday_str, month_str, &mday, &hour, &min, &sec, &year) != 7)
     {
-        if (!strcmp(month_str, MONTH_LIST[i]))
+        return HAL_ERROR;
+    }
+
+    month_index = MQTT_FindMonthIndex(month_str);
+    weekday_index = MQTT_FindWeekdayIndex(weekday_str);
+    if (month_index < 0 || weekday_index < 0) return HAL_ERROR;
+
+    p_tm->tm_year = year - 1900;
+    p_tm->tm_mon = month_index;
+    p_tm->tm_mday = mday;
+    p_tm->tm_hour = hour;
+    p_tm->tm_min = min;
+    p_tm->tm_sec = sec;
+    p_tm->tm_wday = weekday_index;
+    p_tm->tm_isdst = -1;
+
+    if (!MQTT_IsTmCalendarValid(p_tm))
+    {
+        MQTT_SafePrintf("[MQTT-NTP] 忽略无效/未同步时间: %s\r\n", time_str);
+        return HAL_ERROR;
+    }
+
+    status = HAL_OK;
+    return status;
+}
+
+/**
+ * @brief  从 ESP01S SNTP 时间同步 STM32 RTC
+ * @param  timeout 单次 AT+CIPSNTPTIME? 等待超时
+ * @retval HAL_OK 同步成功；其他值表示未能拿到可信 NTP 时间或写 RTC 失败
+ */
+HAL_StatusTypeDef MQTT_SyncRTCWithNTP(uint32_t timeout)
+{
+    HAL_StatusTypeDef status = HAL_ERROR;
+
+    for (uint8_t attempt = 0U; attempt < MQTT_NTP_SYNC_RETRY_COUNT; attempt++)
+    {
+        struct tm ntp_tm;
+
+        status = MQTT_GetNTPTimeTm(&ntp_tm, timeout);
+        if (status == HAL_OK)
         {
-            p_tm->tm_mon = i;
-            break;
+            status = MQTT_SetRTCFromTm(&ntp_tm);
+            if (status == HAL_OK)
+            {
+                MQTT_SafePrintf("[MQTT-NTP] RTC synced: %04d-%02d-%02d %02d:%02d:%02d\r\n",
+                                ntp_tm.tm_year + 1900, ntp_tm.tm_mon + 1,
+                                ntp_tm.tm_mday, ntp_tm.tm_hour,
+                                ntp_tm.tm_min, ntp_tm.tm_sec);
+                return HAL_OK;
+            }
+            MQTT_SafePrintf("[MQTT-NTP] RTC write failed (status=%d)\r\n", status);
+        }
+
+        if ((attempt + 1U) < MQTT_NTP_SYNC_RETRY_COUNT)
+        {
+            MQTT_DELAY(MQTT_NTP_SYNC_RETRY_DELAY_MS);
         }
     }
 
-    number_begin = time_str + 8;
-    //printf("<%s>", number_begin); < 1 08:00:01 1970>
-
-    //number_begin:< 1 08:00:01 1970>
-    p_tm->tm_mday = strtol(number_begin, &convert_end, 10);
-    //convert_end:< 15:58:27 2026>
-    p_tm->tm_hour = strtol(convert_end, &convert_end, 10);
-    convert_end += 1;   //跳过 “:”
-    p_tm->tm_min = strtol(convert_end, &convert_end, 10);
-    convert_end += 1;   //跳过 “:”
-    p_tm->tm_sec = strtol(convert_end, &convert_end, 10);
-    temp_year = strtol(convert_end, &convert_end, 10);
-    p_tm->tm_year = temp_year - 1900;
-
-    status = HAL_OK;
     return status;
 }
 
@@ -733,6 +934,3 @@ void MQTT_HandleUARTInterrupt(void)
     }
     HAL_UART_Receive_IT(&MQTT_UART, (uint8_t*)&RecvCh, 1);
 }
-
-
-

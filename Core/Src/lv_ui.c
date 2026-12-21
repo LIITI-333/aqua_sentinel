@@ -47,7 +47,6 @@ enum {
   UI_SETTING_TEMP_LOWER_LIMIT = 0,
   UI_SETTING_TEMP_UPPER_LIMIT,
   UI_SETTING_TURBIDITY_ON,
-  UI_SETTING_TURBIDITY_OFF,
   UI_SETTING_TDS_HIGH,
   UI_SETTING_PH_LOW,
   UI_SETTING_PH_HIGH,
@@ -148,8 +147,7 @@ typedef struct {
 static const ui_setting_meta_t k_setting_meta[UI_SETTING_COUNT] = {
     [UI_SETTING_TEMP_LOWER_LIMIT] = {"Temp Lower", "C", 0.0f, 40.0f, 1, true},
     [UI_SETTING_TEMP_UPPER_LIMIT] = {"Temp Upper", "C", 0.0f, 40.0f, 1, true},
-    [UI_SETTING_TURBIDITY_ON] = {"Turbidity Start", "NTU", 0.0f, 500.0f, 0, true},
-    [UI_SETTING_TURBIDITY_OFF] = {"Turbidity Stop", "NTU", 0.0f, 500.0f, 0, true},
+    [UI_SETTING_TURBIDITY_ON] = {"Turbidity Threshold", "NTU", 0.0f, 500.0f, 0, true},
     [UI_SETTING_TDS_HIGH] = {"TDS High", "ppm", 0.0f, 3000.0f, 0, true},
     [UI_SETTING_PH_LOW] = {"pH Low", "", 0.0f, 14.0f, 1, true},
     [UI_SETTING_PH_HIGH] = {"pH High", "", 0.0f, 14.0f, 1, true},
@@ -176,8 +174,6 @@ static float ui_get_fallback_setting_value(uint32_t setting_id) {
     return th->temp_upper_limit;
   case UI_SETTING_TURBIDITY_ON:
     return th->turbidity_on_thresh;
-  case UI_SETTING_TURBIDITY_OFF:
-    return th->turbidity_off_thresh;
   case UI_SETTING_TDS_HIGH:
     return th->tds_high_thresh;
   case UI_SETTING_PH_LOW:
@@ -279,9 +275,6 @@ static bool ui_apply_setting_value(uint32_t setting_id, float value,
     break;
   case UI_SETTING_TURBIDITY_ON:
     th->turbidity_on_thresh = value;
-    break;
-  case UI_SETTING_TURBIDITY_OFF:
-    th->turbidity_off_thresh = value;
     break;
   case UI_SETTING_TDS_HIGH:
     th->tds_high_thresh = value;
@@ -691,8 +684,8 @@ static void ui_format_clock(char *time_buf, size_t time_buf_size,
                             char *date_buf, size_t date_buf_size) {
   RTC_TimeTypeDef time_now = {0};
   RTC_DateTypeDef date_now = {0};
-  static const char *weekdays[] = {"Sun", "Mon", "Tue", "Wed",
-                                   "Thu", "Fri", "Sat"};
+  static const char *weekdays[] = {"Mon", "Tue", "Wed",
+                                   "Thu", "Fri", "Sat", "Sun"};
 
   if ((HAL_RTC_GetTime(&hrtc, &time_now, RTC_FORMAT_BIN) == HAL_OK) &&
       (HAL_RTC_GetDate(&hrtc, &date_now, RTC_FORMAT_BIN) == HAL_OK) &&
@@ -732,11 +725,11 @@ static void ui_get_runtime(ui_runtime_t *rt) {
     rt->env_temperature_c = 23.0f;
     rt->water_ok = true;
     rt->alerts_present = false;
-    rt->heater_on = true;
-    rt->fan_on = false;
-    rt->aeration_on = true;
-    rt->filter_on = false;
-    rt->led_on = true;
+    rt->heater_on = (g_heater_state != 0U);
+    rt->fan_on = (g_fan_state != 0U);
+    rt->aeration_on = (g_oxygenpump_state != 0U);
+    rt->filter_on = (g_submersiblepump_state != 0U);
+    rt->led_on = aquarium_light_is_on();
     rt->alert_count = 0U;
     (void)snprintf(rt->alert_text, sizeof(rt->alert_text), "All readings in range");
     return;
@@ -844,12 +837,6 @@ static void ui_refresh_settings_values(void) {
     (void)snprintf(value_buf, sizeof(value_buf), "%.0f NTU",
                    th->turbidity_on_thresh);
     lv_label_set_text(s_ui.setting_value[UI_SETTING_TURBIDITY_ON], value_buf);
-  }
-
-  if (s_ui.setting_value[UI_SETTING_TURBIDITY_OFF] != NULL) {
-    (void)snprintf(value_buf, sizeof(value_buf), "%.0f NTU",
-                   th->turbidity_off_thresh);
-    lv_label_set_text(s_ui.setting_value[UI_SETTING_TURBIDITY_OFF], value_buf);
   }
 
   if (s_ui.setting_value[UI_SETTING_TDS_HIGH] != NULL) {
@@ -1348,18 +1335,26 @@ static void ui_build_overview_screen(void) {
   }
 }
 
+static bool ui_is_editable_setting_value(uint32_t setting_id) {
+  const ui_setting_meta_t *meta = ui_get_setting_meta(setting_id);
+
+  return meta != NULL && meta->editable;
+}
+
 static void ui_create_range_boxes(lv_obj_t *parent, const char *left_title,
                                   const char *left_value, const char *right_title,
                                   const char *right_value, uint32_t left_setting_id,
                                   uint32_t right_setting_id, bool single_column,
                                   lv_obj_t **left_value_out,
                                   lv_obj_t **right_value_out) {
+  const bool left_value_large = ui_is_editable_setting_value(left_setting_id);
   lv_obj_t *left = ui_create_box(parent, 10, 46, single_column ? 210 : 102, 68,
                                  k_color_chip, 105, lv_color_hex(0x384F62), 16);
   (void)ui_create_label(left, 10, 7, 80, left_title, &lv_font_montserrat_14,
                         k_color_text_faint, LV_TEXT_ALIGN_LEFT);
   lv_obj_t *left_value_label =
-      ui_create_label(left, 10, 24, 140, left_value, &lv_font_montserrat_14,
+      ui_create_label(left, 10, left_value_large ? 28 : 24, 140, left_value,
+                      left_value_large ? &lv_font_montserrat_20 : &lv_font_montserrat_14,
                       k_color_text_main, LV_TEXT_ALIGN_LEFT);
 
   if (left_value_out != NULL) {
@@ -1368,12 +1363,14 @@ static void ui_create_range_boxes(lv_obj_t *parent, const char *left_title,
   ui_make_setting_box_editable(left, left_setting_id);
 
   if (!single_column) {
+    const bool right_value_large = ui_is_editable_setting_value(right_setting_id);
     lv_obj_t *right = ui_create_box(parent, 118, 46, 102, 68, k_color_chip, 105,
                                     lv_color_hex(0x384F62), 16);
     (void)ui_create_label(right, 10, 7, 80, right_title, &lv_font_montserrat_14,
                           k_color_text_faint, LV_TEXT_ALIGN_LEFT);
     lv_obj_t *right_value_label =
-        ui_create_label(right, 10, 24, 140, right_value, &lv_font_montserrat_14,
+        ui_create_label(right, 10, right_value_large ? 28 : 24, 140, right_value,
+                        right_value_large ? &lv_font_montserrat_20 : &lv_font_montserrat_14,
                         k_color_text_main, LV_TEXT_ALIGN_LEFT);
     if (right_value_out != NULL) {
       *right_value_out = right_value_label;
@@ -1453,10 +1450,9 @@ static void ui_build_settings_screen(void) {
                          &s_ui.setting_value[UI_SETTING_TEMP_LOWER_LIMIT],
                          &s_ui.setting_value[UI_SETTING_TEMP_UPPER_LIMIT]);
   ui_create_setting_card(settings_board, 262, 56, "Turbidity", "Pump",
-                         k_color_aqua, "Start", "--", "Stop", "--",
-                         UI_SETTING_TURBIDITY_ON, UI_SETTING_TURBIDITY_OFF, false,
-                         &s_ui.setting_value[UI_SETTING_TURBIDITY_ON],
-                         &s_ui.setting_value[UI_SETTING_TURBIDITY_OFF]);
+                         k_color_aqua, "Threshold", "--", "", "",
+                         UI_SETTING_TURBIDITY_ON, UI_SETTING_NONE, true,
+                         &s_ui.setting_value[UI_SETTING_TURBIDITY_ON], NULL);
   ui_create_setting_card(settings_board, 510, 56, "TDS", "Alarm",
                          k_color_mint, "High", "--", "", "",
                          UI_SETTING_TDS_HIGH, UI_SETTING_NONE, true,

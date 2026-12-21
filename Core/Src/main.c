@@ -73,6 +73,39 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+/**
+ * @brief  HardFault 诊断 — 在串口输出寄存器信息
+ *         从异常栈帧提取 PC/LR/PSR，帮助定位崩溃位置
+ */
+void HardFault_Diagnostic(uint32_t *stack_frame)
+{
+  volatile uint32_t r0  = stack_frame[0];
+  volatile uint32_t r1  = stack_frame[1];
+  volatile uint32_t r2  = stack_frame[2];
+  volatile uint32_t r3  = stack_frame[3];
+  volatile uint32_t r12 = stack_frame[4];
+  volatile uint32_t lr  = stack_frame[5];  /* Link Register */
+  volatile uint32_t pc  = stack_frame[6];  /* Program Counter — 崩溃地址 */
+  volatile uint32_t psr = stack_frame[7];
+
+  printf("\r\n\r\n!!! HARD FAULT !!!\r\n");
+  printf("  PC  = 0x%08lX  <-- crash here\r\n", (unsigned long)pc);
+  printf("  LR  = 0x%08lX\r\n", (unsigned long)lr);
+  printf("  PSR = 0x%08lX\r\n", (unsigned long)psr);
+  printf("  R0=%08lX R1=%08lX R2=%08lX R3=%08lX R12=%08lX\r\n",
+         (unsigned long)r0, (unsigned long)r1, (unsigned long)r2,
+         (unsigned long)r3, (unsigned long)r12);
+  printf("  CFSR = 0x%08lX\r\n", (unsigned long)SCB->CFSR);
+  printf("  HFSR = 0x%08lX\r\n", (unsigned long)SCB->HFSR);
+  printf("  MMFAR= 0x%08lX\r\n", (unsigned long)SCB->MMFAR);
+  printf("  BFAR = 0x%08lX\r\n", (unsigned long)SCB->BFAR);
+
+  /* Suppress unused-variable warnings for debugger inspection */
+  (void)r0; (void)r1; (void)r2; (void)r3; (void)r12; (void)lr; (void)pc; (void)psr;
+
+  for (;;) {}
+}
+
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
   if (huart->Instance == USART2) {
     MQTT_HandleUARTInterrupt();
@@ -136,17 +169,11 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   MX_ADC1_Init();
-  MX_I2C2_Init();
+  MX_I2C1_Init();
   MX_TIM8_Init();
-  MX_I2C4_Init();
+  DeviceCtrl_InitSafeState();
   MX_RTC_Init();
   /* USER CODE BEGIN 2 */
-  /* 立即启动 TIM8 所有 PWM 通道 (占空比=0, 即输出 LOW),
-   * 防止引脚在 FreeRTOS 任务初始化设备之前浮空导致 TB6612FNG 误动作 */
-  //HAL_TIM_PWM_Start(&htim8, TIM_CHANNEL_1);
-  //HAL_TIM_PWM_Start(&htim8, TIM_CHANNEL_2);
-  //HAL_TIM_PWM_Start(&htim8, TIM_CHANNEL_3);
-  //HAL_TIM_PWM_Start(&htim8, TIM_CHANNEL_4);
 
   RetargetInit(&huart1);
   printf("Hello demo clouddata app\r\n");
@@ -168,12 +195,15 @@ int main(void)
 
   /* Init scheduler */
   osKernelInitialize();
+  printf("[BOOT] osKernelInitialize() done\r\n");
 
   /* Call init function for freertos objects (in cmsis_os2.c) */
   MX_FREERTOS_Init();
+  printf("[BOOT] MX_FREERTOS_Init() done, about to start scheduler\r\n");
 
   /* Start scheduler */
   osKernelStart();
+  printf("[BOOT] !!! ERROR: osKernelStart() returned! This should never happen.\r\n");
 
   /* We should never get here as control is now taken by the scheduler */
 

@@ -44,8 +44,9 @@ void PH_Init(void);
 void PH_SetCalibration(float slope, float offset);
 
 /**
- * @brief  从 DMA buffer 读取 PH 通道电压
- * @return PH 传感器电压 (V)
+ * @brief  从 DMA buffer 读取 PH 模块输出电压
+ * @note   返回值已按原理图中的 10k/10k 分压还原为模块 PO 电压
+ * @return PH 模块输出电压 (V)
  */
 float PH_ReadVoltage(void);
 

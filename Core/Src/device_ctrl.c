@@ -19,9 +19,22 @@
 #define SUBMERSIBLE_PUMP_CHANNEL  TIM_CHANNEL_2
 #define HEATER_CHANNEL            TIM_CHANNEL_3
 
-#define OXYGEN_PUMP_DUTY          10000   /**< 100% 占空比 */
+#define OXYGEN_PUMP_DUTY          3000   /**< 100% 占空比 */
 #define SUBMERSIBLE_PUMP_DUTY     10000   /**< 100% 占空比 */
-#define HEATER_DUTY               10000   /**< 100% 占空比 */
+#define HEATER_DUTY               5000   /**< 100% 占空比 */
+
+static void DeviceCtrl_StartPwmLow(uint32_t channel) {
+  __HAL_TIM_SET_COMPARE(&htim8, channel, 0);
+  (void)HAL_TIM_PWM_Start(&htim8, channel);
+  __HAL_TIM_SET_COMPARE(&htim8, channel, 0);
+}
+
+void DeviceCtrl_InitSafeState(void) {
+  OxygenPump_Ctrl(0);
+  SubmersiblePump_Ctrl(0);
+  Heater_Ctrl(0);
+  Fan_Ctrl(0);
+}
 
 /* ================================================================
  *  设备控制函数
@@ -36,7 +49,8 @@ void OxygenPump_Ctrl(uint8_t state) {
     __HAL_TIM_SET_COMPARE(&htim8, OXYGEN_PUMP_CHANNEL, OXYGEN_PUMP_DUTY);
     g_oxygenpump_state = 1;
   } else {
-    HAL_TIM_PWM_Stop(&htim8, OXYGEN_PUMP_CHANNEL);
+    DeviceCtrl_StartPwmLow(OXYGEN_PUMP_CHANNEL);
+    //HAL_TIM_PWM_Stop(&htim8, OXYGEN_PUMP_CHANNEL);
     g_oxygenpump_state = 0;
   }
 }
@@ -48,7 +62,8 @@ void SubmersiblePump_Ctrl(uint8_t state) {
     __HAL_TIM_SET_COMPARE(&htim8, SUBMERSIBLE_PUMP_CHANNEL, SUBMERSIBLE_PUMP_DUTY);
     g_submersiblepump_state = 1;
   } else {
-    HAL_TIM_PWM_Stop(&htim8, SUBMERSIBLE_PUMP_CHANNEL);
+    DeviceCtrl_StartPwmLow(SUBMERSIBLE_PUMP_CHANNEL);
+    //HAL_TIM_PWM_Stop(&htim8, SUBMERSIBLE_PUMP_CHANNEL);
     g_submersiblepump_state = 0;
   }
 }
@@ -60,7 +75,8 @@ void Heater_Ctrl(uint8_t state) {
     __HAL_TIM_SET_COMPARE(&htim8, HEATER_CHANNEL, HEATER_DUTY);
     g_heater_state = 1;
   } else {
-    HAL_TIM_PWM_Stop(&htim8, HEATER_CHANNEL);
+    DeviceCtrl_StartPwmLow(HEATER_CHANNEL);
+    //HAL_TIM_PWM_Stop(&htim8, HEATER_CHANNEL);
     g_heater_state = 0;
   }
 }

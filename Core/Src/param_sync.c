@@ -15,6 +15,7 @@
 static SyncParams_t       s_params;
 static osMutexId_t        s_mutex = NULL;
 static EventGroupHandle_t s_evt   = NULL;
+static bool               s_needs_deferred_save = false; /* 延迟写入标记 */
 
 static const osMutexAttr_t s_mutex_attr = {
     .name      = "paramSyncMtx",
@@ -26,15 +27,14 @@ static const SyncParams_t s_defaults = {
     .temp_upper_limit       = 23.0f,
     .temp_lower_limit       = 20.0f,
     .turbidity_on_thresh    = 50.0f,
-    .turbidity_off_thresh   = 20.0f,
     .tds_high_thresh        = 500.0f,
     .ph_low_thresh          = 6.5f,
     .ph_high_thresh         = 8.5f,
     .pressure_low_thresh_pa = 99000.0f,
     .aeration_on_ms         = 300000U,
     .aeration_off_ms        = 1800000U,
-    .led_hour_on            = 8,
-    .led_hour_off           = 20,
+    .led_hour_on            = 22,
+    .led_hour_off           = 8,
     .device_operating_state = 1,   /* auto */
 };
 
@@ -44,7 +44,7 @@ static bool eeprom_save(const SyncParams_t *data)
     HAL_StatusTypeDef st;
     /* Write data first, magic last (power-safe pattern) */
     st = AT24C_WriteArray(PARAM_EEPROM_ADDR + 1,
-                          (const uint8_t *)data, sizeof(SyncParams_t));
+                          (uint8_t *)data, sizeof(SyncParams_t));
     if (st != HAL_OK) {
         osPrintf("[SYNC] EEPROM write data failed (%d)\r\n", st);
         return false;
@@ -73,8 +73,8 @@ static bool eeprom_load(void)
 
     /* NaN / range sanity checks */
     if (isnan(tmp.temp_upper_limit)   || isnan(tmp.temp_lower_limit)   ||
-        isnan(tmp.turbidity_on_thresh)|| isnan(tmp.turbidity_off_thresh)||
-        isnan(tmp.tds_high_thresh)    || isnan(tmp.ph_low_thresh)      ||
+        isnan(tmp.turbidity_on_thresh)|| isnan(tmp.tds_high_thresh)    ||
+        isnan(tmp.ph_low_thresh)      ||
         isnan(tmp.ph_high_thresh)     || isnan(tmp.pressure_low_thresh_pa))
         return false;
 
@@ -102,11 +102,20 @@ void ParamSync_Init(void)
     if (!eeprom_load()) {
         osPrintf("[SYNC] EEPROM invalid/empty, using defaults\r\n");
         memcpy(&s_params, &s_defaults, sizeof(s_params));
-        eeprom_save(&s_params);
+        /* 注意: 不在此处写回 EEPROM
+         * ParamSync_Init() 在 osKernelStart() 之前调用，
+         * AT24C_WriteArray -> HAL_Delay 在此阶段可能导致死锁或超长阻塞。
+         * 默认值将在传感器任务的首次 EEPROM 定时存储时自然持久化，
+         * 或者在首次 ParamSync_Write() 时写入。 */
+        printf("[SYNC] (skipped eeprom_save during pre-scheduler init)\r\n");
+        s_needs_deferred_save = true;
     } else {
         osPrintf("[SYNC] Loaded params from EEPROM (magic=0x%02X)\r\n",
                  PARAM_EEPROM_MAGIC);
     }
+
+    /* 阈值从 EEPROM 恢复，但每次上电都从自动模式开始。 */
+    s_params.device_operating_state = 1U;
 
     /* Apply device_operating_state to the global that auto_fish_ctrl reads */
     g_auto_ctrl_enabled = s_params.device_operating_state;
@@ -115,6 +124,19 @@ void ParamSync_Init(void)
 void ParamSync_Read(SyncParams_t *dst)
 {
     configASSERT(dst != NULL);
+
+    /* 延迟写入: 首次在调度器运行后被任务调用时，将默认值写入 EEPROM */
+    if (s_needs_deferred_save) {
+        s_needs_deferred_save = false;
+        osPrintf("[SYNC] Deferred EEPROM save (defaults)...\r\n");
+        osMutexAcquire(s_mutex, osWaitForever);
+        SyncParams_t snap;
+        memcpy(&snap, &s_params, sizeof(snap));
+        osMutexRelease(s_mutex);
+        eeprom_save(&snap);
+        osPrintf("[SYNC] Deferred EEPROM save done\r\n");
+    }
+
     osMutexAcquire(s_mutex, osWaitForever);
     memcpy(dst, &s_params, sizeof(SyncParams_t));
     osMutexRelease(s_mutex);

@@ -20,4 +20,6 @@ void SubmersiblePump_Ctrl(uint8_t state);
 void Heater_Ctrl(uint8_t state);
 void Fan_Ctrl(uint8_t state);
 
+void DeviceCtrl_InitSafeState(void);
+
 #endif /* __DEVICE_CTRL_H */

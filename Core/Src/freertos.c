@@ -252,16 +252,26 @@ void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
  */
 void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
+  printf("[BOOT] MX_FREERTOS_Init() entered\r\n");
+
+  printf("[BOOT] Calling ParamSync_Init()...\r\n");
   ParamSync_Init();
+  printf("[BOOT] ParamSync_Init() done\r\n");
   /* USER CODE END Init */
 
   /* ---- 互斥锁 ---- */
+  printf("[BOOT] Creating mutex_printf...\r\n");
   mutex_printfHandle = osMutexNew(&mutex_printf_attributes);
+  printf("[BOOT] mutex_printf=%p\r\n", (void*)mutex_printfHandle);
+
+  printf("[BOOT] Creating mutex_lvgl...\r\n");
   mutex_lvglHandle   = osMutexNew(&mutex_lvgl_attributes);
+  printf("[BOOT] mutex_lvgl=%p\r\n", (void*)mutex_lvglHandle);
 
   /* USER CODE BEGIN RTOS_MUTEX */
   configASSERT(mutex_printfHandle != NULL);
   configASSERT(mutex_lvglHandle != NULL);
+  printf("[BOOT] Mutexes OK\r\n");
   /* USER CODE END RTOS_MUTEX */
 
   /* USER CODE BEGIN RTOS_SEMAPHORES */
@@ -274,6 +284,9 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE END RTOS_QUEUES */
 
   /* ---- 任务创建 ---- */
+  printf("[BOOT] FreeRTOS heap free before tasks: %u bytes\r\n",
+         (unsigned)xPortGetFreeHeapSize());
+
   #if APP_WIFI_MQTT_DEBUG_ONLY
   /*
    * WiFi/MQTT 调试模式：仅创建 MQTT 任务
@@ -285,20 +298,43 @@ void MX_FREERTOS_Init(void) {
   #else
   /* ---- 正常模式：创建全部任务 ---- */
   #if !APP_LCD_DEBUG_ONLY
+  printf("[BOOT] Creating MQTT task (stack=%u)...\r\n",
+         (unsigned)MQTT_attributes.stack_size);
   MQTTHandle = osThreadNew(Start_MQTT, NULL, &MQTT_attributes);
+  printf("[BOOT] MQTT task=%p, heap_free=%u\r\n",
+         (void*)MQTTHandle, (unsigned)xPortGetFreeHeapSize());
   #endif
 
+  printf("[BOOT] Creating Sensor task (stack=%u)...\r\n",
+         (unsigned)ReadSensorData_attributes.stack_size);
   ReadSensorDataHandle  = osThreadNew(TaskReadSensorData, NULL, &ReadSensorData_attributes);
+  printf("[BOOT] Sensor task=%p, heap_free=%u\r\n",
+         (void*)ReadSensorDataHandle, (unsigned)xPortGetFreeHeapSize());
 
   /* USER CODE BEGIN RTOS_THREADS */
+  printf("[BOOT] Creating UiManager task (stack=%u)...\r\n",
+         (unsigned)UiManager_attributes.stack_size);
   UiManagerHandle   = osThreadNew(TaskUiManager,    NULL, &UiManager_attributes);
+  printf("[BOOT] UiManager task=%p, heap_free=%u\r\n",
+         (void*)UiManagerHandle, (unsigned)xPortGetFreeHeapSize());
+
+  printf("[BOOT] Creating LvglHandler task (stack=%u)...\r\n",
+         (unsigned)LvglHandler_attributes.stack_size);
   LvglHandlerHandle = osThreadNew(TaskLvglHandler,  NULL, &LvglHandler_attributes);
+  printf("[BOOT] LvglHandler task=%p, heap_free=%u\r\n",
+         (void*)LvglHandlerHandle, (unsigned)xPortGetFreeHeapSize());
+
+  printf("[BOOT] Creating AutoFishCtrl task (stack=%u)...\r\n",
+         (unsigned)AutoFishCtrl_attributes.stack_size);
   AutoFishCtrlHandle = osThreadNew(TaskAutoFishCtrl, NULL, &AutoFishCtrl_attributes);
+  printf("[BOOT] AutoFishCtrl task=%p, heap_free=%u\r\n",
+         (void*)AutoFishCtrlHandle, (unsigned)xPortGetFreeHeapSize());
   #endif /* APP_WIFI_MQTT_DEBUG_ONLY */
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
-  /* add events, ... */
+  printf("[BOOT] All tasks created. Final heap_free=%u\r\n",
+         (unsigned)xPortGetFreeHeapSize());
   /* USER CODE END RTOS_EVENTS */
 
 }
@@ -316,30 +352,49 @@ void TaskUiManager(void *argument)
 {
   /* USER CODE BEGIN TaskUiManager */
   UNUSED(argument);
+  osPrintf("[UiManager] >>> Task ENTERED\r\n");
 
   #if APP_LCD_DEBUG_ONLY
   osPrintf("[APP] LCD debug mode enabled, MQTT task skipped.\r\n");
   #endif
 
   /* ——— 硬件初始化 (LTDC + 背光) ——— */
+  osPrintf("[UiManager] Calling MX_LTDC_Init()...\r\n");
   MX_LTDC_Init();
+  osPrintf("[UiManager] MX_LTDC_Init() done\r\n");
+
+  osPrintf("[UiManager] Calling LCD_PWMinit(80)...\r\n");
   LCD_PWMinit(80);
+  osPrintf("[UiManager] LCD_PWMinit() done, backlight should be ON\r\n");
 
   /* ——— LVGL 库 + 显示/输入驱动 ——— */
+  osPrintf("[UiManager] Acquiring LVGL lock for lv_init...\r\n");
   app_lvgl_lock();
+  osPrintf("[UiManager] Calling lv_init()...\r\n");
   lv_init();
+  osPrintf("[UiManager] lv_init() done\r\n");
+
+  osPrintf("[UiManager] Calling lv_port_disp_init()...\r\n");
   lv_port_disp_init();
+  osPrintf("[UiManager] lv_port_disp_init() done\r\n");
+
+  osPrintf("[UiManager] Calling lv_port_indev_init()...\r\n");
   lv_port_indev_init();
+  osPrintf("[UiManager] lv_port_indev_init() done\r\n");
   app_lvgl_unlock();
   osPrintf("LVGL display driver registered\r\n");
 
   /* ——— 创建水族箱 UI 界面 ——— */
+  osPrintf("[UiManager] Acquiring LVGL lock for lv_ui_create...\r\n");
   app_lvgl_lock();
+  osPrintf("[UiManager] Calling lv_ui_create()...\r\n");
   lv_ui_create();
+  osPrintf("[UiManager] lv_ui_create() done\r\n");
   app_lvgl_unlock();
   osPrintf("LVGL aquarium UI created\r\n");
 
   /* 初始化完成，UI 刷新由 TaskLvglHandler 负责，本任务自删 */
+  osPrintf("[UiManager] Task complete, self-deleting\r\n");
   osThreadExit();
   /* USER CODE END TaskUiManager */
 }
@@ -357,10 +412,14 @@ void TaskLvglHandler(void *argument)
   UNUSED(argument);
   uint32_t lvgl_delay_ms;
 
+  osPrintf("[LvglHandler] >>> Task ENTERED\r\n");
+
   /* Wait until LVGL is initialised by TaskUiManager */
+  osPrintf("[LvglHandler] Waiting for lv_disp_get_default()...\r\n");
   while (lv_disp_get_default() == NULL) {
     osDelay(5);
   }
+  osPrintf("[LvglHandler] Display ready, entering main loop\r\n");
 
   for (;;) {
     app_lvgl_lock();
@@ -387,23 +446,24 @@ void TaskAutoFishCtrl(void *argument)
 {
   UNUSED(argument);
 
+  osPrintf("[AutoCtrl] >>> Task ENTERED\r\n");
   osPrintf("[AutoCtrl] Thresholds ready.\r\n");
 
   SyncParams_t th_local;
   const SyncParams_t *th = &th_local;
 
   /* 增氧泵定时状态机 */
-  uint8_t  aeration_running  = 0;
+  uint8_t  aeration_running  = (g_oxygenpump_state != 0U) ? 1U : 0U;
   uint32_t aeration_last_toggle = HAL_GetTick();
   uint8_t  prev_auto_enabled = g_auto_ctrl_enabled; // 用于检测自动→手动→自动切换
 
   /* 等待传感器任务先采集一轮数据 (约3秒) */
   osDelay(5000);
 
-  /* 上电默认先开启增氧泵 */
-  OxygenPump_Ctrl(1);
-  aeration_running = 1;
-  osPrintf("[AutoCtrl] Aeration pump ON (startup).\r\n");
+  aeration_running = (g_oxygenpump_state != 0U) ? 1U : 0U;
+  aeration_last_toggle = HAL_GetTick();
+  osPrintf("[AutoCtrl] Aeration state machine synced (%s).\r\n",
+           aeration_running ? "ON" : "OFF");
 
   for (;;) {
     /* 每次循环刷新阈值快照，确保线程安全 */
@@ -411,10 +471,10 @@ void TaskAutoFishCtrl(void *argument)
 
     /* 检测自动控制从关→开的切换，重置增氧泵状态机 */
     if (g_auto_ctrl_enabled && !prev_auto_enabled) {
-      aeration_running = 1;
+      aeration_running = (g_oxygenpump_state != 0U) ? 1U : 0U;
       aeration_last_toggle = HAL_GetTick();
-      OxygenPump_Ctrl(1);
-      osPrintf("[AutoCtrl] Auto re-enabled, aeration state machine reset.\r\n");
+      osPrintf("[AutoCtrl] Auto re-enabled, aeration state machine synced (%s).\r\n",
+               aeration_running ? "ON" : "OFF");
     }
     prev_auto_enabled = g_auto_ctrl_enabled;
 
@@ -492,11 +552,11 @@ void TaskAutoFishCtrl(void *argument)
           osPrintf("[AutoCtrl] Filter Pump ON (turb %.1f > %.1f)\r\n",
                    (double)turb, (double)th->turbidity_on_thresh);
         }
-      } else if (turb < th->turbidity_off_thresh) {
+      } else {
         if (g_submersiblepump_state == 1) {
           SubmersiblePump_Ctrl(0);
-          osPrintf("[AutoCtrl] Filter Pump OFF (turb %.1f < %.1f)\r\n",
-                   (double)turb, (double)th->turbidity_off_thresh);
+          osPrintf("[AutoCtrl] Filter Pump OFF (turb %.1f <= %.1f)\r\n",
+                   (double)turb, (double)th->turbidity_on_thresh);
         }
       }
     }
@@ -584,6 +644,32 @@ void TaskAutoFishCtrl(void *argument)
     /* 控制周期: 每3秒执行一次 */
     osDelay(3000);
   }
+}
+
+/* ---- FreeRTOS 诊断钩子 ---- */
+
+/**
+ * @brief  栈溢出钩子 — 某任务栈空间不足时触发
+ */
+void vApplicationStackOverflowHook(TaskHandle_t xTask, signed char *pcTaskName)
+{
+  (void)xTask;
+  /* 直接用 printf 而非 osPrintf — 此时系统可能已经不稳定 */
+  printf("\r\n!!! STACK OVERFLOW in task: %s !!!\r\n", pcTaskName);
+  /* 死循环方便调试器捕获 */
+  __disable_irq();
+  for (;;) {}
+}
+
+/**
+ * @brief  堆分配失败钩子 — pvPortMalloc 返回 NULL 时触发
+ */
+void vApplicationMallocFailedHook(void)
+{
+  printf("\r\n!!! MALLOC FAILED! heap_free=%u !!!\r\n",
+         (unsigned)xPortGetFreeHeapSize());
+  __disable_irq();
+  for (;;) {}
 }
 
 /* USER CODE END Application */

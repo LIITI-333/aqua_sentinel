@@ -25,7 +25,7 @@
 
 /* ── EEPROM layout ────────────────────────────────────────────── */
 #define PARAM_EEPROM_ADDR          0x0100
-#define PARAM_EEPROM_MAGIC         0xA6   /* bumped from 0xA5 for migration */
+#define PARAM_EEPROM_MAGIC         0xA7   /* bumped from 0xA6: turbidity single-threshold layout */
 
 /* ── Enumerations ─────────────────────────────────────────────── */
 typedef enum {
@@ -48,8 +48,7 @@ typedef struct {
     /* Cloud-synced threshold parameters */
     float    temp_upper_limit;        /* default 23.0  °C        */
     float    temp_lower_limit;        /* default 20.0  °C        */
-    float    turbidity_on_thresh;     /* default 50.0  NTU       */
-    float    turbidity_off_thresh;    /* default 20.0  NTU       */
+    float    turbidity_on_thresh;     /* default 50.0  NTU — 单一阈值: >开泵, <=关泵 */
     float    tds_high_thresh;         /* default 500.0 ppm       */
     float    ph_low_thresh;           /* default 6.5             */
     float    ph_high_thresh;          /* default 8.5             */
@@ -58,14 +57,14 @@ typedef struct {
     /* Internal timing (local-only, NOT cloud-synced) */
     uint32_t aeration_on_ms;          /* default 300000  (5 min) */
     uint32_t aeration_off_ms;         /* default 1800000 (30 min)*/
-    uint8_t  led_hour_on;             /* default 8  (24h)        */
-    uint8_t  led_hour_off;            /* default 20 (24h)        */
+    uint8_t  led_hour_on;             /* default 22 (24h)        */
+    uint8_t  led_hour_off;            /* default 8  (24h)        */
 
     /* Operating mode (cloud-synced, internal: 1=auto 0=manual)  */
     uint8_t  device_operating_state;  /* default 1 (auto)        */
 } __attribute__((packed)) SyncParams_t;
 
-_Static_assert(sizeof(SyncParams_t) == 43,
+_Static_assert(sizeof(SyncParams_t) == 39,
                "SyncParams_t size changed — update EEPROM layout");
 
 /* ── Public API ───────────────────────────────────────────────── */

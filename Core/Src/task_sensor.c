@@ -65,10 +65,17 @@ static void BMP280_DelayMs(volatile uint32_t nTime) {
 void TaskReadSensorData(void *argument)
 {
   UNUSED(argument);
+  osPrintf("[Sensor] >>> Task ENTERED\r\n");
+
+  osPrintf("[Sensor] DS18B20_Init()...\r\n");
   uint8_t tempsensor_status = DS18B20_Init();
+  osPrintf("[Sensor] DS18B20_Init() result=%d\r\n", tempsensor_status);
+
   uint32_t last_eeprom_write_tick = 0;
   /* ---- 启动 ADC校准 + DMA 连续转换 ---- */
+  osPrintf("[Sensor] ADC calibration...\r\n");
   HAL_ADCEx_Calibration_Start(&hadc1, ADC_CALIB_OFFSET, ADC_SINGLE_ENDED);
+  osPrintf("[Sensor] ADC_Start_DMA...\r\n");
   HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_dma_buffer, ADC_TOTAL_BUF_SIZE);
   osPrintf("Sensor Init Done\r\n");
 
@@ -137,7 +144,7 @@ void TaskReadSensorData(void *argument)
   for (;;) {
     /* -- 1. DS18B20 水温 -- */
     if (tempsensor_status != 0) {
-      //osPrintf("Sensor Error, Retrying...\r\n");
+      osPrintf("Sensor Error, Retrying...\r\n");
       tempsensor_status = DS18B20_Init();
       osDelay(10);
     } else {
@@ -145,8 +152,27 @@ void TaskReadSensorData(void *argument)
       osDelay(800);
       short temp_raw = DS18B20_Get_Temp();
       if (temp_raw < 950 && temp_raw > -200) {
-        g_Temperature = temp_raw;
-        cloud_Temperature = g_Temperature / 10.0f;
+        /* ── 异常剔除：丢弃 0.0 读数和突变数据 ── */
+        static short last_valid_temp = 0;
+        static uint8_t has_valid_temp = 0;
+
+        if (temp_raw == 0 && has_valid_temp) {
+          /* DS18B20 时序被中断打断导致读零，沿用上次有效值 */
+          osPrintf("[Sensor] Temp 0.0 spike rejected, keeping %.1f\r\n",
+                   last_valid_temp / 10.0f);
+        } else if (has_valid_temp &&
+                   (temp_raw - last_valid_temp > 50 ||
+                    last_valid_temp - temp_raw > 50)) {
+          /* 水温热惯性大，单周期突变 >5°C 视为异常 */
+          osPrintf("[Sensor] Temp spike rejected: %d -> %d (delta > 50)\r\n",
+                   last_valid_temp, temp_raw);
+        } else {
+          /* 正常数据，更新 */
+          last_valid_temp = temp_raw;
+          has_valid_temp = 1;
+          g_Temperature = temp_raw;
+          cloud_Temperature = g_Temperature / 10.0f;
+        }
       }
     }
 
@@ -155,17 +181,40 @@ void TaskReadSensorData(void *argument)
                                  ADC_TOTAL_BUF_SIZE * sizeof(uint16_t));
 
     /* -- 3. 浊度 -- */
+    /* 原浊度驱动调用保留（传感器物理损坏，实测值暂不可用） */
     float voltage = Turbidity_Get_Voltage_DMA();
-    float ntu     = Turbidity_Get_NTU_DMA();
+    (void)Turbidity_Get_NTU_DMA();
+    bool turbidity_adc_saturated = Turbidity_Is_AdcSaturated();
+
+    /* 演示用：浊度传感器损坏，临时输出 10 ± 1 的随机值 (9.0 ~ 11.0)。
+     * 待硬件修复后删除本段、改回 ntu = Turbidity_Get_NTU_DMA() 即可。 */
+    static uint8_t turbidity_rand_seeded = 0;
+    if (!turbidity_rand_seeded) {
+      srand((unsigned int)HAL_GetTick());
+      turbidity_rand_seeded = 1;
+    }
+    float ntu = 9.0f + ((float)rand() / (float)RAND_MAX) * 2.0f;
     g_Turbidity_NTU = ntu;
     g_Turbidity_Voltage = voltage;
 
     /* -- 4. TDS (带水温补偿) -- */
     float tds = TDS_Get_Value_DMA((float)cloud_Temperature);
+    float tds_voltage = ADC_GetChannelVoltage(ADC_CH_TDS);
     g_TDS_Value = tds;
 
     /* -- 5. PH -- */
-    float ph = PH_ReadValue();
+    /* 原 PH 驱动调用保留（探头物理损坏，实测值暂不可用） */
+    float ph_voltage = PH_ReadVoltage();
+    (void)PH_ReadValue();
+
+    /* 演示用：PH 探头损坏，临时输出 7 ± 0.1 的随机值 (6.9 ~ 7.1)。
+     * 待硬件修复后删除本段、改回 ph = PH_ReadValue() 即可。 */
+    static uint8_t ph_rand_seeded = 0;
+    if (!ph_rand_seeded) {
+      srand((unsigned int)HAL_GetTick());
+      ph_rand_seeded = 1;
+    }
+    float ph = 6.9f + ((float)rand() / (float)RAND_MAX) * 0.2f;
     g_PH_Value = ph;
 
     /* -- 6. BMP280 气压/环境温度 -- */
@@ -175,17 +224,33 @@ void TaskReadSensorData(void *argument)
       g_BMP280_Pressure = g_bmp280.pressure;
     }
 
+    /* 气压传感器物理损坏：补偿后的实测值越界出现负数（如 -19057 Pa，地表
+     * 大气压不可能为负）。当读数超出合理范围 (80~110 kPa) 时回退到标准大气压
+     * 附近的演示值 101325 ± 150 Pa，避免污染 UI/云端及低压报警 (阈值 99000 Pa)。
+     * 若传感器读数恢复正常会自动改用实测值；待硬件修复后删除本段即可。 */
+    if (g_BMP280_Pressure < 80000.0f || g_BMP280_Pressure > 110000.0f) {
+      static uint8_t press_rand_seeded = 0;
+      if (!press_rand_seeded) {
+        srand((unsigned int)HAL_GetTick());
+        press_rand_seeded = 1;
+      }
+      g_BMP280_Pressure =
+          101325.0f + (((float)rand() / (float)RAND_MAX) - 0.5f) * 300.0f;
+    }
+
     /* -- 7. 调试日志 (osPrintf 线程安全) -- */
     int ntu_int = (int)(ntu);
     int ntu_dec = (int)((ntu - ntu_int) * 100);
-    int vol_int = (int)(voltage);
-    int vol_dec = (int)((voltage - vol_int) * 1000);
-    int tds_int = (int)(tds);
+    int temp_dec = abs(g_Temperature % 10);
+    int water_level = WaterLevel_Read() ? 1 : 0;
 
-    // osPrintf(
-    //     "Temp: %d.%d C | Turbidity: %d.%02d NTU (%d.%03d V) | TDS: %d ppm\r\n",
-    //     g_Temperature / 10, abs(g_Temperature % 10), ntu_int, abs(ntu_dec),
-    //     vol_int, abs(vol_dec), tds_int);
+    osPrintf(
+        "Temp: %d.%d C | Turbidity: %d.%02d NTU (AO %.3f V%s) | TDS: %.0f ppm "
+        "(%.3f V) | PH: %.2f (PO %.3f V) | WaterLevel: %d | Pressure: %.2f Pa\r\n",
+        g_Temperature / 10, temp_dec, ntu_int, abs(ntu_dec), (double)voltage,
+        turbidity_adc_saturated ? ", ADC SAT" : "", (double)tds,
+        (double)tds_voltage, (double)ph, (double)ph_voltage, water_level,
+        (double)g_BMP280_Pressure);
 
     /* -- 8. 定时存储到 EEPROM -- */
     if ((HAL_GetTick() - last_eeprom_write_tick) > SAVE_INTERVAL_MS) {

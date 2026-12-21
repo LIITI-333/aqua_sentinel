@@ -630,7 +630,6 @@ static HAL_StatusTypeDef App_ReportThresholdPayload(void)
         "{\"temp_upper_limit\":%.1f"
         ",\"temp_lower_limit\":%.1f"
         ",\"turbidity_on_thresh\":%.1f"
-        ",\"turbidity_off_thresh\":%.1f"
         ",\"tds_high_thresh\":%.1f"
         ",\"ph_low_thresh\":%.1f"
         ",\"ph_high_thresh\":%.1f"
@@ -642,7 +641,6 @@ static HAL_StatusTypeDef App_ReportThresholdPayload(void)
                        (double)p.temp_upper_limit,
                        (double)p.temp_lower_limit,
                        (double)p.turbidity_on_thresh,
-                       (double)p.turbidity_off_thresh,
                        (double)p.tds_high_thresh,
                        (double)p.ph_low_thresh,
                        (double)p.ph_high_thresh,
@@ -677,7 +675,6 @@ static HAL_StatusTypeDef App_ReportFullPayload(void)
         ",\"temp_upper_limit\":%.1f"
         ",\"temp_lower_limit\":%.1f"
         ",\"turbidity_on_thresh\":%.1f"
-        ",\"turbidity_off_thresh\":%.1f"
         ",\"tds_high_thresh\":%.1f"
         ",\"ph_low_thresh\":%.1f"
         ",\"ph_high_thresh\":%.1f"
@@ -700,7 +697,6 @@ static HAL_StatusTypeDef App_ReportFullPayload(void)
                        (double)p.temp_upper_limit,
                        (double)p.temp_lower_limit,
                        (double)p.turbidity_on_thresh,
-                       (double)p.turbidity_off_thresh,
                        (double)p.tds_high_thresh,
                        (double)p.ph_low_thresh,
                        (double)p.ph_high_thresh,
@@ -791,11 +787,6 @@ static void MQTT_HandlePropertiesSet(const char *topic_str, const char *json_str
         snap.turbidity_on_thresh = clampf((float)item->valuedouble, 10.0f, 500.0f);
         params_changed = true;
     }
-    item = cJSON_GetObjectItem(props, "turbidity_off_thresh");
-    if (cJSON_IsNumber(item)) {
-        snap.turbidity_off_thresh = clampf((float)item->valuedouble, 5.0f, 400.0f);
-        params_changed = true;
-    }
     item = cJSON_GetObjectItem(props, "tds_high_thresh");
     if (cJSON_IsNumber(item)) {
         snap.tds_high_thresh = clampf((float)item->valuedouble, 100.0f, 2000.0f);
@@ -824,13 +815,6 @@ static void MQTT_HandlePropertiesSet(const char *topic_str, const char *json_str
         ParamSync_Read(&old);
         snap.temp_lower_limit = old.temp_lower_limit;
         snap.temp_upper_limit = old.temp_upper_limit;
-    }
-    if (snap.turbidity_off_thresh >= snap.turbidity_on_thresh) {
-        osPrintf("[MQTT] Constraint fail: turb_off >= turb_on, reverting pair\r\n");
-        SyncParams_t old;
-        ParamSync_Read(&old);
-        snap.turbidity_off_thresh = old.turbidity_off_thresh;
-        snap.turbidity_on_thresh = old.turbidity_on_thresh;
     }
     if (snap.ph_low_thresh >= snap.ph_high_thresh) {
         osPrintf("[MQTT] Constraint fail: ph_low >= ph_high, reverting pair\r\n");
@@ -886,6 +870,12 @@ send_response:
                  result_code, result_code == 0 ? "success" : "parse error");
         MQTT_PublishRaw(resp_topic, resp_body, (uint16_t)strlen(resp_body), 5000);
     }
+
+    /* ── 9. 指令即时应答：立即上报最新状态，避免 App 收到旧周期数据 ── */
+    if (result_code == 0) {
+        osPrintf("[MQTT] Immediate full report after cloud cmd\r\n");
+        App_ReportFullPayload();
+    }
 }
 
 /**
@@ -902,6 +892,8 @@ void Start_MQTT(void *argument)
     UNUSED(argument);
     HAL_StatusTypeDef status = HAL_OK;
     char subrecv_text[MQTT_QUEUE_SIZE] = "";
+
+    osPrintf("[MQTT] >>> Task ENTERED (normal mode)\r\n");
 
     uint32_t last_sensor_time    = 0;
     uint32_t last_threshold_time = 0;

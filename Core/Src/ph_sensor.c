@@ -55,7 +55,7 @@ void PH_SetCalibration(float slope, float offset)
 
 float PH_ReadVoltage(void)
 {
-    return ADC_GetChannelVoltage(ADC_CH_PH);
+    return ADC_GetChannelVoltage(ADC_CH_PH) * PH_ADC_TO_SENSOR_SCALE;
 }
 
 float PH_ReadValue(void)

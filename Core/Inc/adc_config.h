@@ -24,6 +24,23 @@
 #define ADC_VREF                3.3f
 #define ADC_RESOLUTION          65536.0f   /* 16-bit: 2^16 */
 
+/* -------- 传感器前端分压网络 --------
+ * 这些比例用于把 MCU ADC 引脚电压还原成传感器模块实际输出电压。
+ * Turbidity: AO -- 10k -- ADC -- 27k -- GND  => Vadc = Vao * 27 / (10 + 27)
+ * PH:        PO -- 10k -- ADC -- 10k -- GND  => Vadc = Vpo * 10 / (10 + 10)
+ */
+#define TURBIDITY_DIVIDER_R_TOP_KOHM      10.0f
+#define TURBIDITY_DIVIDER_R_BOTTOM_KOHM   27.0f
+#define TURBIDITY_ADC_TO_SENSOR_SCALE \
+    ((TURBIDITY_DIVIDER_R_TOP_KOHM + TURBIDITY_DIVIDER_R_BOTTOM_KOHM) / \
+     TURBIDITY_DIVIDER_R_BOTTOM_KOHM)
+
+#define PH_DIVIDER_R_TOP_KOHM             10.0f
+#define PH_DIVIDER_R_BOTTOM_KOHM          10.0f
+#define PH_ADC_TO_SENSOR_SCALE \
+    ((PH_DIVIDER_R_TOP_KOHM + PH_DIVIDER_R_BOTTOM_KOHM) / \
+     PH_DIVIDER_R_BOTTOM_KOHM)
+
 /* DMA buffer (在 freertos.c 中定义, 放置于 RAM_D2 以配合 DMA) */
 extern uint16_t adc_dma_buffer[];
 

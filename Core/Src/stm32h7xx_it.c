@@ -25,6 +25,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
+#include <stdio.h>
 extern void xPortSysTickHandler(void);
 /* USER CODE END Includes */
 
@@ -72,6 +73,46 @@ static void Fault_DebugPrint(const char *msg)
   }
 }
 
+/**
+ * @brief  打印详细的 Fault 寄存器信息到串口
+ */
+static void Fault_PrintRegisters(void)
+{
+  char buf[128];
+  int len;
+
+  len = snprintf(buf, sizeof(buf), "  CFSR = 0x%08lX\r\n", (unsigned long)SCB->CFSR);
+  Fault_DebugPrint(buf);
+
+  len = snprintf(buf, sizeof(buf), "  HFSR = 0x%08lX\r\n", (unsigned long)SCB->HFSR);
+  Fault_DebugPrint(buf);
+
+  len = snprintf(buf, sizeof(buf), "  MMFAR= 0x%08lX\r\n", (unsigned long)SCB->MMFAR);
+  Fault_DebugPrint(buf);
+
+  len = snprintf(buf, sizeof(buf), "  BFAR = 0x%08lX\r\n", (unsigned long)SCB->BFAR);
+  Fault_DebugPrint(buf);
+
+  /* CFSR 子字段 */
+  uint32_t cfsr = SCB->CFSR;
+  if (cfsr & 0xFF)
+  {
+    len = snprintf(buf, sizeof(buf), "  MemManage bits: 0x%02lX\r\n", (unsigned long)(cfsr & 0xFF));
+    Fault_DebugPrint(buf);
+  }
+  if (cfsr & 0xFF00)
+  {
+    len = snprintf(buf, sizeof(buf), "  BusFault bits:  0x%02lX\r\n", (unsigned long)((cfsr >> 8) & 0xFF));
+    Fault_DebugPrint(buf);
+  }
+  if (cfsr & 0xFFFF0000UL)
+  {
+    len = snprintf(buf, sizeof(buf), "  UsageFault bits:0x%04lX\r\n", (unsigned long)((cfsr >> 16) & 0xFFFF));
+    Fault_DebugPrint(buf);
+  }
+  (void)len;
+}
+
 /* USER CODE END 0 */
 
 /* External variables --------------------------------------------------------*/
@@ -109,6 +150,7 @@ void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
   Fault_DebugPrint("\r\n!!! Hard Fault !!!\r\n");
+  Fault_PrintRegisters();
   /* USER CODE END HardFault_IRQn 0 */
   while (1)
   {
@@ -124,6 +166,7 @@ void MemManage_Handler(void)
 {
   /* USER CODE BEGIN MemoryManagement_IRQn 0 */
   Fault_DebugPrint("\r\n!!! MemManage Fault !!!\r\n");
+  Fault_PrintRegisters();
 
   /* USER CODE END MemoryManagement_IRQn 0 */
   while (1)
@@ -140,6 +183,7 @@ void BusFault_Handler(void)
 {
   /* USER CODE BEGIN BusFault_IRQn 0 */
   Fault_DebugPrint("\r\n!!! Bus Fault !!!\r\n");
+  Fault_PrintRegisters();
 
   /* USER CODE END BusFault_IRQn 0 */
   while (1)

@@ -78,6 +78,8 @@ HAL_StatusTypeDef MQTT_GetNTPTimeStr(char *time_str, uint32_t timeout);
 
 HAL_StatusTypeDef MQTT_GetNTPTimeTm(struct tm *p_tm, uint32_t timeout);
 
+HAL_StatusTypeDef MQTT_SyncRTCWithNTP(uint32_t timeout);
+
 void MQTT_HandleUARTInterrupt();
 
 void MQTT_RecoverUART(void);
